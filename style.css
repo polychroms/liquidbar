@@ -1,0 +1,1014 @@
+* {
+    font-family: "Adwaita Sans", "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    -gtk-icon-shadow: none;
+    text-shadow: none;
+}
+
+window,
+window.background {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    box-shadow: none;
+}
+
+/* ======================== FLOATING LIQUID-GLASS RIGHT DOCK ======================== */
+
+.dock-outer {
+    padding: 24px 8px 24px 28px;
+}
+
+.glass-dock {
+    background-color: rgba(14, 18, 28, 0.50);
+    background-image: linear-gradient(
+        165deg,
+        rgba(210, 236, 255, 0.20) 0%,
+        rgba(255, 255, 255, 0.04) 24%,
+        rgba(10, 14, 24, 0.20) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 24px;
+    /* Crisp zero-blur specular rims avoid CPU Gaussian shadow stalls at 120Hz */
+    box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.44),
+        inset 1px 0 0 0 rgba(255, 255, 255, 0.16),
+        inset 0 -1px 0 0 rgba(175, 218, 255, 0.10),
+        0 2px 0 0 rgba(0, 0, 0, 0.24);
+    padding: 9px 6px;
+    min-width: 50px;
+}
+
+.dock-divider {
+    background-color: rgba(255, 255, 255, 0.14);
+    min-height: 1px;
+    margin: 2px 6px;
+}
+
+.dock-chip,
+button.dock-chip {
+    background-color: rgba(255, 255, 255, 0.06);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.10) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    color: rgba(244, 248, 255, 0.94);
+    padding: 4px 3px;
+    min-width: 42px;
+    min-height: 28px;
+    font-size: 11px;
+    font-weight: 600;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+.dock-chip:hover,
+button.dock-chip:hover {
+    background-color: rgba(255, 255, 255, 0.17);
+    border-color: rgba(255, 255, 255, 0.34);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
+    color: #ffffff;
+}
+
+.dock-chip.active,
+button.dock-chip.active {
+    background-color: rgba(94, 176, 255, 0.40);
+    border-color: rgba(190, 232, 255, 0.66);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.50);
+    color: #ffffff;
+}
+
+button.dock-chip.launcher-btn {
+    min-height: 36px;
+    padding: 0;
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 17px;
+    color: rgba(155, 218, 255, 0.96);
+}
+
+button.dock-chip.launcher-btn:hover {
+    background-color: rgba(110, 195, 255, 0.28);
+    border-color: rgba(175, 225, 255, 0.50);
+    color: #ffffff;
+}
+
+/* Full-width square Overview & Control Center buttons */
+button.dock-square {
+    background-color: rgba(255, 255, 255, 0.07);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.10) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    color: rgba(210, 234, 255, 0.94);
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0;
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 16px;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.dock-square:hover {
+    background-color: rgba(114, 198, 255, 0.28);
+    border-color: rgba(188, 232, 255, 0.56);
+    color: #ffffff;
+}
+
+button.dock-square.active {
+    background-color: rgba(94, 176, 255, 0.42);
+    border-color: rgba(190, 232, 255, 0.68);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.50);
+    color: #ffffff;
+}
+
+/* Workspaces (vertical strip) */
+.ws-strip {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.12);
+    padding: 3px;
+}
+
+button.ws-pill {
+    background-color: transparent;
+    background-image: none;
+    border: 1px solid transparent;
+    border-radius: 10px;
+    box-shadow: none;
+    color: rgba(220, 232, 250, 0.68);
+    min-width: 34px;
+    min-height: 22px;
+    padding: 2px 0;
+    font-size: 11.5px;
+    font-weight: 700;
+    transition: background-color 120ms ease, border-color 120ms ease;
+}
+
+button.ws-pill:hover {
+    background-color: rgba(255, 255, 255, 0.12);
+    color: #ffffff;
+}
+
+button.ws-pill.active {
+    background-color: rgba(112, 198, 255, 0.42);
+    background-image: linear-gradient(
+        135deg,
+        rgba(145, 214, 255, 0.58) 0%,
+        rgba(72, 146, 255, 0.44) 100%
+    );
+    border: 1px solid rgba(196, 234, 255, 0.65);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.52);
+    color: #ffffff;
+    min-height: 27px;
+}
+
+button.ws-pill.urgent {
+    background-color: rgba(255, 118, 132, 0.42);
+    border: 1px solid rgba(255, 170, 180, 0.65);
+    color: #ffffff;
+}
+
+/* App Dock Tiles */
+button.app-tile {
+    background-color: transparent;
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.06) 0%,
+        rgba(255, 255, 255, 0.0) 100%
+    );
+    border: 1px solid transparent;
+    border-radius: 13px;
+    box-shadow: none;
+    padding: 4px 3px 4px 5px;
+    min-width: 42px;
+    min-height: 36px;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.app-tile:hover {
+    background-color: rgba(255, 255, 255, 0.14);
+    border-color: rgba(255, 255, 255, 0.24);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.28);
+}
+
+button.app-tile.running {
+    background-color: rgba(255, 255, 255, 0.055);
+    border-color: rgba(255, 255, 255, 0.10);
+}
+
+button.app-tile.focused {
+    background-color: rgba(94, 174, 255, 0.28);
+    border-color: rgba(186, 228, 255, 0.50);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.40);
+}
+
+.app-dot {
+    min-width: 3px;
+    min-height: 6px;
+    border-radius: 999px;
+    background-color: transparent;
+    transition: min-height 240ms cubic-bezier(0.22, 1, 0.36, 1), background-color 240ms ease;
+}
+
+.app-dot.running {
+    min-height: 8px;
+    background-color: rgba(176, 224, 255, 0.88);
+}
+
+.app-dot.focused {
+    min-height: 18px;
+    background-color: #c8ecff;
+}
+
+/* Split Wi-Fi / Bluetooth dock chip */
+.net-split-box {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 14px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    padding: 2px;
+}
+
+button.mini-half {
+    background-color: transparent;
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.07) 0%,
+        rgba(255, 255, 255, 0.0) 100%
+    );
+    border: 1px solid transparent;
+    border-radius: 10px;
+    box-shadow: none;
+    padding: 3px 2px;
+    min-width: 19px;
+    min-height: 24px;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.mini-half:hover {
+    background-color: rgba(255, 255, 255, 0.17);
+    border-color: rgba(255, 255, 255, 0.28);
+}
+
+button.mini-half.active {
+    background-color: rgba(94, 176, 255, 0.44);
+    border-color: rgba(190, 232, 255, 0.66);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.50);
+}
+
+button.mini-half.active .stat-icon {
+    color: #ffffff;
+}
+
+/* Media mini-chip on vertical dock */
+button.media-pill {
+    background-color: rgba(132, 184, 255, 0.14);
+    border: 1px solid rgba(170, 216, 255, 0.26);
+    min-height: 30px;
+    font-size: 14px;
+}
+
+button.media-pill.playing {
+    background-color: rgba(124, 172, 255, 0.34);
+    border-color: rgba(190, 230, 255, 0.54);
+}
+
+.media-icon {
+    color: rgba(186, 230, 255, 0.98);
+    font-size: 14px;
+}
+
+/* Vertical status chips */
+.stat-icon {
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 13.5px;
+    color: rgba(226, 238, 255, 0.94);
+    transition: color 220ms ease;
+}
+
+.stat-val {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", monospace;
+    font-size: 10px;
+    font-weight: 700;
+    color: rgba(235, 244, 255, 0.86);
+    transition: color 220ms ease;
+}
+
+.muted .stat-icon,
+.muted .stat-val {
+    color: rgba(255, 146, 156, 0.92);
+}
+
+.bat-charging .stat-icon,
+.bat-charging .stat-val {
+    color: rgba(130, 244, 184, 0.98);
+}
+
+.bat-low .stat-icon,
+.bat-low .stat-val {
+    color: rgba(255, 206, 118, 0.98);
+}
+
+.bat-crit .stat-icon,
+.bat-crit .stat-val {
+    color: rgba(255, 122, 134, 0.98);
+}
+
+/* Vertical Clock */
+button.clock-btn {
+    padding: 5px 2px;
+    min-height: 40px;
+}
+
+.clock-hour {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", monospace;
+    color: #ffffff;
+    font-weight: 800;
+    font-size: 13.5px;
+}
+
+.clock-min {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", monospace;
+    color: rgba(176, 224, 255, 0.92);
+    font-weight: 700;
+    font-size: 13px;
+}
+
+button.notif-trigger {
+    padding: 5px 2px;
+    min-height: 32px;
+}
+
+.notif-badge {
+    background-color: rgba(114, 198, 255, 0.94);
+    color: #091322;
+    border-radius: 999px;
+    padding: 0 4px;
+    min-width: 15px;
+    min-height: 15px;
+    font-size: 9.5px;
+    font-weight: 800;
+}
+
+.notif-badge.dnd {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: rgba(235, 242, 255, 0.80);
+}
+
+/* ======================== CONTROL & NOTIFICATION CENTER ======================== */
+
+.center-outer {
+    padding: 20px 22px 24px 28px;
+}
+
+.glass-center {
+    background-color: rgba(14, 18, 28, 0.56);
+    background-image: linear-gradient(
+        180deg,
+        rgba(210, 236, 255, 0.18) 0%,
+        rgba(255, 255, 255, 0.035) 20%,
+        rgba(10, 13, 22, 0.20) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 26px;
+    box-shadow:
+        inset 0 1px 0 0 rgba(255, 255, 255, 0.42),
+        inset 0 -1px 0 0 rgba(175, 218, 255, 0.10),
+        0 2px 0 0 rgba(0, 0, 0, 0.24);
+    padding: 16px;
+    min-width: 376px;
+}
+
+.center-time {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", sans-serif;
+    font-size: 23px;
+    font-weight: 700;
+    color: #ffffff;
+    letter-spacing: -0.4px;
+}
+
+.center-date {
+    font-size: 12px;
+    font-weight: 500;
+    color: rgba(220, 232, 252, 0.70);
+}
+
+button.icon-circle {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.12) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+    color: rgba(240, 246, 255, 0.92);
+    min-width: 32px;
+    min-height: 32px;
+    padding: 0;
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 14px;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.icon-circle:hover {
+    background-color: rgba(255, 255, 255, 0.19);
+    border-color: rgba(255, 255, 255, 0.34);
+    color: #ffffff;
+}
+
+button.icon-circle.active {
+    background-color: rgba(98, 178, 255, 0.48);
+    border-color: rgba(190, 232, 255, 0.66);
+    color: #ffffff;
+}
+
+button.icon-circle.danger:hover {
+    background-color: rgba(255, 92, 114, 0.34);
+    border-color: rgba(255, 146, 160, 0.56);
+    color: #ffffff;
+}
+
+/* Inner glass sub-cards */
+.glass-card {
+    background-color: rgba(255, 255, 255, 0.055);
+    background-image: linear-gradient(
+        180deg,
+        rgba(255, 255, 255, 0.06) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 18px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    padding: 12px;
+}
+
+/* Power action strip */
+.power-strip {
+    background-color: rgba(255, 255, 255, 0.05);
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 16px;
+    padding: 6px;
+}
+
+button.power-btn {
+    background-color: rgba(255, 255, 255, 0.06);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.08) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.10);
+    border-radius: 12px;
+    box-shadow: none;
+    color: rgba(242, 247, 255, 0.90);
+    padding: 7px 6px;
+    font-size: 11.5px;
+    font-weight: 600;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.power-btn:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    border-color: rgba(255, 255, 255, 0.30);
+    color: #ffffff;
+}
+
+button.power-btn.danger:hover {
+    background-color: rgba(255, 92, 114, 0.36);
+    border-color: rgba(255, 148, 162, 0.56);
+}
+
+/* Quick Settings Tiles */
+.qs-shell {
+    background-color: rgba(255, 255, 255, 0.065);
+    background-image: linear-gradient(
+        165deg,
+        rgba(255, 255, 255, 0.09) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.13);
+    border-radius: 16px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    min-height: 48px;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+.qs-shell.active {
+    background-color: rgba(92, 174, 255, 0.42);
+    border: 1px solid rgba(190, 232, 255, 0.62);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.50);
+}
+
+.qs-shell.amber.active {
+    background-color: rgba(246, 166, 84, 0.42);
+    border-color: rgba(255, 224, 166, 0.62);
+}
+
+button.qs-main {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 15px;
+    box-shadow: none;
+    padding: 8px 6px 8px 11px;
+    transition: background-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.qs-main:hover {
+    background-color: rgba(255, 255, 255, 0.10);
+}
+
+button.qs-more {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-left: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 0 15px 15px 0;
+    box-shadow: none;
+    color: rgba(226, 238, 255, 0.78);
+    min-width: 24px;
+    padding: 0 7px;
+    font-size: 14px;
+    font-weight: 700;
+    transition:
+        background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.qs-more:hover {
+    background-color: rgba(255, 255, 255, 0.18);
+    color: #ffffff;
+}
+
+.qs-icon {
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 16px;
+    color: rgba(235, 245, 255, 0.94);
+    min-width: 22px;
+    transition: color 220ms ease;
+}
+
+.qs-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.qs-sub {
+    font-size: 10.5px;
+    font-weight: 500;
+    color: rgba(226, 238, 255, 0.72);
+    transition: color 220ms ease;
+}
+
+.qs-shell.active .qs-sub {
+    color: rgba(242, 250, 255, 0.92);
+}
+
+/* Interactive Glass Sliders */
+button.slider-icon-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.09) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 11px;
+    box-shadow: none;
+    color: rgba(238, 246, 255, 0.94);
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 14px;
+    transition:
+        background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.slider-icon-btn:hover {
+    background-color: rgba(255, 255, 255, 0.19);
+    border-color: rgba(255, 255, 255, 0.30);
+}
+
+button.slider-icon-btn.muted {
+    background-color: rgba(255, 108, 124, 0.26);
+    border-color: rgba(255, 152, 164, 0.44);
+    color: rgba(255, 186, 194, 0.98);
+}
+
+.slider-pct {
+    font-family: "GeistMono Nerd Font", monospace;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: rgba(228, 238, 252, 0.78);
+    min-width: 34px;
+}
+
+scale.glass-scale {
+    padding: 6px 2px;
+}
+
+scale.glass-scale trough {
+    min-height: 10px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.13);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+scale.glass-scale highlight {
+    border-radius: 999px;
+    background-image: linear-gradient(
+        90deg,
+        rgba(104, 186, 255, 0.88) 0%,
+        rgba(220, 244, 255, 0.96) 100%
+    );
+    border: none;
+}
+
+scale.glass-scale.brightness highlight {
+    background-image: linear-gradient(
+        90deg,
+        rgba(255, 196, 104, 0.88) 0%,
+        rgba(255, 244, 214, 0.98) 100%
+    );
+}
+
+scale.glass-scale slider {
+    min-width: 16px;
+    min-height: 16px;
+    margin: -4px 0;
+    border-radius: 999px;
+    background-color: #ffffff;
+    background-image: linear-gradient(180deg, #ffffff 0%, #dcecff 100%);
+    border: 1px solid rgba(255, 255, 255, 0.95);
+    box-shadow: 0 1px 2px rgba(0, 0, 0, 0.35);
+}
+
+/* Detail Inspector Views */
+.inspector-title {
+    font-size: 16px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.inspector-sub {
+    font-size: 11px;
+    color: rgba(210, 226, 248, 0.72);
+}
+
+.inspector-big {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", sans-serif;
+    font-size: 26px;
+    font-weight: 800;
+    color: #ffffff;
+}
+
+.kv-label {
+    font-size: 11px;
+    color: rgba(206, 222, 245, 0.68);
+}
+
+.kv-val {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", sans-serif;
+    font-size: 11.5px;
+    font-weight: 600;
+    color: #ffffff;
+}
+
+.kv-accent {
+    font-family: "GeistMono Nerd Font", "Adwaita Sans", sans-serif;
+    font-size: 11.5px;
+    font-weight: 700;
+    color: rgba(144, 216, 255, 0.98);
+}
+
+.kv-good {
+    color: rgba(132, 244, 186, 0.98);
+}
+
+.kv-warn {
+    color: rgba(255, 206, 118, 0.98);
+}
+
+progressbar.glass-progress trough {
+    min-height: 10px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.12);
+    border: 1px solid rgba(255, 255, 255, 0.10);
+}
+
+progressbar.glass-progress progress {
+    min-height: 10px;
+    border-radius: 999px;
+    background-image: linear-gradient(
+        90deg,
+        rgba(96, 186, 255, 0.90) 0%,
+        rgba(136, 246, 198, 0.96) 100%
+    );
+}
+
+button.pill-btn {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.10) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.14);
+    color: rgba(235, 244, 255, 0.92);
+    padding: 4px 11px;
+    font-size: 11.5px;
+    font-weight: 600;
+    transition:
+        background-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        box-shadow 240ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.pill-btn:hover {
+    background-color: rgba(255, 255, 255, 0.19);
+    border-color: rgba(255, 255, 255, 0.32);
+    color: #ffffff;
+}
+
+button.pill-btn.active {
+    background-color: rgba(98, 178, 255, 0.46);
+    border-color: rgba(190, 232, 255, 0.66);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.48);
+    color: #ffffff;
+}
+
+button.sink-row {
+    background-color: rgba(255, 255, 255, 0.05);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.07) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    box-shadow: none;
+    color: rgba(232, 242, 255, 0.88);
+    padding: 7px 10px;
+    font-size: 11.5px;
+    font-weight: 500;
+    transition:
+        background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.sink-row:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+    border-color: rgba(255, 255, 255, 0.25);
+}
+
+button.sink-row.active {
+    background-color: rgba(110, 194, 255, 0.28);
+    border-color: rgba(180, 226, 255, 0.54);
+    color: #ffffff;
+    font-weight: 700;
+}
+
+.detail-row {
+    background-color: rgba(255, 255, 255, 0.045);
+    border: 1px solid rgba(255, 255, 255, 0.09);
+    border-radius: 12px;
+    padding: 7px 10px;
+}
+
+/* Media Player Card */
+.media-card-title {
+    font-size: 13px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.media-card-artist {
+    font-size: 11.5px;
+    font-weight: 500;
+    color: rgba(218, 232, 250, 0.72);
+}
+
+.media-card-player {
+    font-size: 10px;
+    font-weight: 700;
+    color: rgba(154, 218, 255, 0.86);
+    letter-spacing: 0.4px;
+}
+
+button.media-ctrl {
+    background-color: rgba(255, 255, 255, 0.08);
+    background-image: linear-gradient(
+        155deg,
+        rgba(255, 255, 255, 0.10) 0%,
+        rgba(255, 255, 255, 0.01) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.14);
+    border-radius: 999px;
+    box-shadow: none;
+    color: #ffffff;
+    min-width: 30px;
+    min-height: 30px;
+    padding: 0;
+    font-family: "GeistMono Nerd Font", "FiraCode Nerd Font", sans-serif;
+    font-size: 13px;
+    transition:
+        background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 220ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+button.media-ctrl:hover {
+    background-color: rgba(255, 255, 255, 0.22);
+}
+
+button.media-ctrl.play-btn {
+    background-color: rgba(98, 178, 255, 0.50);
+    border-color: rgba(196, 234, 255, 0.64);
+    min-width: 34px;
+    min-height: 34px;
+}
+
+/* Notification Center */
+.section-title {
+    font-size: 12px;
+    font-weight: 700;
+    color: rgba(235, 244, 255, 0.88);
+    letter-spacing: 0.3px;
+}
+
+button.clear-btn {
+    background-color: rgba(255, 255, 255, 0.07);
+    background-image: none;
+    border: 1px solid rgba(255, 255, 255, 0.12);
+    border-radius: 999px;
+    box-shadow: none;
+    color: rgba(226, 238, 255, 0.82);
+    padding: 2px 10px;
+    font-size: 11px;
+    font-weight: 600;
+    transition:
+        background-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        border-color 220ms cubic-bezier(0.22, 1, 0.36, 1),
+        color 200ms ease;
+}
+
+button.clear-btn:hover {
+    background-color: rgba(255, 112, 128, 0.28);
+    border-color: rgba(255, 162, 174, 0.46);
+    color: #ffffff;
+}
+
+.notif-item {
+    background-color: rgba(255, 255, 255, 0.06);
+    border: 1px solid rgba(255, 255, 255, 0.11);
+    border-radius: 14px;
+    padding: 9px 11px;
+}
+
+.notif-item.critical {
+    background-color: rgba(255, 92, 112, 0.16);
+    border-color: rgba(255, 146, 160, 0.42);
+}
+
+.notif-app {
+    font-size: 10.5px;
+    font-weight: 700;
+    color: rgba(154, 218, 255, 0.90);
+}
+
+.notif-time {
+    font-size: 10px;
+    color: rgba(210, 224, 245, 0.56);
+}
+
+.notif-summary {
+    font-size: 12.5px;
+    font-weight: 700;
+    color: #ffffff;
+}
+
+.notif-body {
+    font-size: 11.5px;
+    color: rgba(224, 234, 250, 0.78);
+}
+
+button.notif-close {
+    background-color: transparent;
+    background-image: none;
+    border: none;
+    border-radius: 999px;
+    box-shadow: none;
+    color: rgba(215, 228, 248, 0.58);
+    min-width: 20px;
+    min-height: 20px;
+    padding: 0;
+    font-size: 11px;
+    transition: background-color 200ms ease, color 200ms ease;
+}
+
+button.notif-close:hover {
+    background-color: rgba(255, 255, 255, 0.15);
+    color: #ffffff;
+}
+
+.notif-empty {
+    color: rgba(210, 224, 245, 0.52);
+    font-size: 12px;
+    padding: 16px 0;
+}
+
+/* Scrollbar */
+scrollbar {
+    background-color: transparent;
+    border: none;
+}
+
+scrollbar slider {
+    min-width: 3px;
+    min-height: 22px;
+    border-radius: 999px;
+    background-color: rgba(255, 255, 255, 0.20);
+    transition: background-color 200ms ease;
+}
+
+scrollbar slider:hover {
+    background-color: rgba(255, 255, 255, 0.36);
+}
+
+/* ======================== FLOATING GLASS TOASTS ======================== */
+
+.toast-outer {
+    padding: 6px 22px 24px 24px;
+}
+
+.glass-toast {
+    background-color: rgba(14, 18, 28, 0.58);
+    background-image: linear-gradient(
+        180deg,
+        rgba(210, 236, 255, 0.19) 0%,
+        rgba(255, 255, 255, 0.035) 32%,
+        rgba(10, 14, 24, 0.18) 100%
+    );
+    border: 1px solid rgba(255, 255, 255, 0.28);
+    border-radius: 20px;
+    box-shadow:
+        inset 0 1px 0 rgba(255, 255, 255, 0.42),
+        0 2px 0 rgba(0, 0, 0, 0.24);
+    padding: 11px 14px;
+    min-width: 310px;
+}
+
+.glass-toast.critical {
+    border-color: rgba(255, 142, 156, 0.62);
+}
+
+/* Tooltips */
+tooltip,
+tooltip.background {
+    background-color: rgba(14, 18, 28, 0.88);
+    border: 1px solid rgba(255, 255, 255, 0.24);
+    border-radius: 12px;
+    color: #ffffff;
+    font-size: 11.5px;
+    padding: 5px 9px;
+}

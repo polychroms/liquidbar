@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+BIN="$HOME/.local/bin/liquidbar-daemon"
+UNIT="liquidbar.service"
+SOCK="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/liquidbar.sock"
+LOG="${XDG_RUNTIME_DIR:-/run/user/$(id -u)}/liquidbar.log"
+
+send_cmd() {
+    "$BIN" --ipc "$1"
+}
+
+is_running() {
+    [ -S "$SOCK" ] && [ "$(send_cmd ping 2>/dev/null || true)" = "pong" ]
+}
+
+start_daemon() {
+    if is_running; then
+        echo "liquidbar already running"
+        return 0
+    fi
+    if systemctl --user start "$UNIT" 2>/dev/null; then
+        for _ in $(seq 1 30); do
+            if is_running; then
+                echo "liquidbar started"
+                return 0
+            fi
+            sleep 0.05
+        done
+    fi
+    systemd-run --user --unit=liquidbar-transient --quiet "$BIN" >/dev/null 2>&1 || {
+        nohup "$BIN" >"$LOG" 2>&1 </dev/null &
+        disown
+    }
+    for _ in $(seq 1 30); do
+        if is_running; then
+            echo "liquidbar started"
+            return 0
+        fi
+        sleep 0.05
+    done
+    echo "liquidbar failed to start; see journalctl --user -u $UNIT" >&2
+    return 1
+}
+
+cmd="${1:-}"
+if [ -z "$cmd" ]; then
+    if is_running; then
+        cmd="toggle-bar"
+    else
+        start_daemon
+        exit 0
+    fi
+fi
+
+case "$cmd" in
+    start)
+        start_daemon
+        ;;
+    stop)
+        systemctl --user stop "$UNIT" 2>/dev/null || true
+        if is_running; then
+            send_cmd quit >/dev/null 2>&1 || true
+            sleep 0.15
+        fi
+        pkill -x liquidbar-daemon 2>/dev/null || true
+        ;;
+    restart)
+        "$0" stop
+        sleep 0.1
+        start_daemon
+        ;;
+    toggle-bar|show-bar|hide-bar|toggle-center|show-center|hide-center|show-notifications|notifications|show-wifi|show-bt|show-battery|show-audio|show-display|pin|reload-css|ping)
+        if ! is_running; then
+            start_daemon >/dev/null
+        fi
+        send_cmd "$cmd"
+        ;;
+    test-notif)
+        notify-send -a "LiquidBar" "Liquid Glass Active" "Hover the right edge to reveal the dock, or click an icon for controls."
+        ;;
+    status)
+        if is_running; then echo "running"; else echo "stopped"; fi
+        ;;
+    *)
+        echo "Usage: liquidbar [start|stop|restart|status|toggle-bar|show-bar|hide-bar|toggle-center|show-center|hide-center|show-notifications|show-wifi|show-bt|show-battery|show-audio|show-display|pin|reload-css|test-notif]" >&2
+        exit 2
+        ;;
+esac
