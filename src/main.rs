@@ -68,6 +68,15 @@ struct DockAppSlot {
     win_indices: Rc<RefCell<Vec<i32>>>,
 }
 
+#[derive(Clone)]
+struct OverflowAppEntry {
+    key: String,
+    raw_id: String,
+    wins: Vec<ffi::ToplevelInfo>,
+}
+
+type DockEntry = (String, String, Vec<ffi::ToplevelInfo>);
+
 struct SlideAnim {
     pos: f64,
     vel: f64,
@@ -100,41 +109,33 @@ impl SlideAnim {
     }
 }
 
-struct AppState {
-    bridge: WaylandBridge,
-    apps: AppRegistry,
-    favorites: Vec<String>,
-    css_provider: gtk::CssProvider,
-    tx: glib::Sender<AppMsg>,
-    running: Arc<AtomicBool>,
+fn stack_right_margin(slot: usize, pill_w: i32) -> i32 {
+    5 + (slot as i32) * (pill_w.max(54) + 6)
+}
 
-    _css_mon: Option<gio::FileMonitor>,
-    _fav_mon: Option<gio::FileMonitor>,
-    _dbus_mon: Option<gio::DBusConnection>,
-    bri_proxy: Option<gio::DBusProxy>,
-    _ipc_listener: Option<UnixListener>,
+fn overlay_right_margin(visible_docks: usize, pill_w: i32) -> i32 {
+    if visible_docks == 0 {
+        return 4;
+    }
+    stack_right_margin(visible_docks, pill_w) + 5
+}
 
-    // Windows & layouts
-    trigger_win: gtk::Window,
-    backdrop_win: gtk::Window,
+fn max_stack_count(mon_w: i32, pill_w: i32) -> usize {
+    let step = (pill_w.max(54) + 6).max(60);
+    ((mon_w - 40).max(step) / step).max(1) as usize
+}
+
+struct DockBar {
+    slot: usize,
     bar_win: gtk::Window,
     bar_pill: gtk::Box,
     dock_layout: gtk::Layout,
-    center_win: gtk::Window,
-    center_panel: gtk::Box,
-    center_layout: gtk::Layout,
-    center_stack: gtk::Stack,
-    detail_scroll: gtk::ScrolledWindow,
-    detail_box: gtk::Box,
-    detail_title_lbl: gtk::Label,
-    detail_actions_box: gtk::Box,
-    toast_win: gtk::Window,
-    toast_card: gtk::Box,
-
-    // Dock widgets
-    apps_scroll: gtk::ScrolledWindow,
+    launcher_btn: gtk::Button,
+    overview_btn: gtk::Button,
+    bottom_box: gtk::Box,
     apps_box: gtk::Box,
     dock_apps: Vec<DockAppSlot>,
+    overflow_btn: gtk::Button,
     bar_media_btn: gtk::Button,
     bar_media_icon: GlyphIcon,
     bar_vol_btn: gtk::Button,
@@ -154,9 +155,136 @@ struct AppState {
     bar_min_lbl: gtk::Label,
     notif_btn: gtk::Button,
     center_btn: gtk::Button,
-    back_btn: gtk::Button,
     bar_bell_icon: GlyphIcon,
     bar_notif_badge: gtk::Label,
+    visible: bool,
+    hovering: bool,
+    anim: SlideAnim,
+    x_shown: f64,
+    x_hidden: f64,
+    size: (i32, i32),
+    pill_w: i32,
+}
+
+impl DockBar {
+    fn wid(&self) -> usize {
+        self.bar_win.as_ptr() as usize
+    }
+
+    fn sync_input_region(&self) {
+        if self.size.0 <= 0 || self.size.1 <= 0 {
+            return;
+        }
+        // Clip input to the visible pill so a bar's 26px slide/shadow gutter never steals clicks from stacked neighbors.
+        let rect = cairo::RectangleInt::new(
+            self.x_shown as i32,
+            0,
+            self.pill_w.max(50),
+            (self.size.1 - 2).max(200),
+        );
+        let region = cairo::Region::create_rectangle(&rect);
+        self.bar_win.input_shape_combine_region(Some(&region));
+    }
+
+    fn sync_geometry(&mut self, dock_apps_cap: &mut usize) -> bool {
+        let avail_h = if self.bar_win.is_mapped() && self.bar_win.allocated_height() > 200 {
+            self.bar_win.allocated_height()
+        } else {
+            let mon_h = gdk::Display::default()
+                .and_then(|d| {
+                    self.bar_win
+                        .window()
+                        .and_then(|gw| d.monitor_at_window(&gw))
+                        .or_else(|| d.primary_monitor())
+                        .or_else(|| d.monitor(0))
+                })
+                .map(|m| m.geometry().height())
+                .unwrap_or(900);
+            (mon_h - 8).max(320)
+        };
+        let (pad_l, pad_r, pad_t, pad_b) = (26, 0, 0, 2);
+        let pill_h = (avail_h - pad_t - pad_b).max(200);
+        self.bar_pill.set_size_request(-1, pill_h);
+
+        let (_, l_nat) = self.launcher_btn.preferred_size();
+        let (_, o_nat) = self.overview_btn.preferred_size();
+        let (_, bot_nat) = self.bottom_box.preferred_size();
+        let reserved = l_nat.height + o_nat.height + bot_nat.height + 52;
+        let apps_avail = (pill_h - reserved).max(49);
+        let new_cap = (apps_avail / 49).max(2) as usize;
+        let cap_changed = new_cap != *dock_apps_cap;
+        if cap_changed {
+            *dock_apps_cap = new_cap;
+        }
+
+        let (_, nat) = self.bar_pill.preferred_size();
+        let pill_w = nat.width.max(58);
+        let win_w = pad_l + pill_w + pad_r;
+        let win_h = pad_t + nat.height.max(pill_h) + pad_b;
+        self.pill_w = pill_w;
+        self.x_shown = pad_l as f64;
+        self.x_hidden = (win_w + 4) as f64;
+        ffi::layer_set_margin(
+            &self.bar_win,
+            Edge::Right,
+            stack_right_margin(self.slot, pill_w),
+        );
+
+        if (win_w, win_h) != self.size {
+            self.size = (win_w, win_h);
+            self.dock_layout.set_size_request(win_w, win_h);
+            self.dock_layout.set_size(win_w as u32, win_h as u32);
+            self.bar_win.resize(win_w, win_h);
+            self.anim.invalidate_snap();
+            if !self.anim.active {
+                self.anim.pos = if self.visible {
+                    self.x_shown
+                } else {
+                    self.x_hidden
+                };
+            }
+        }
+        self.sync_input_region();
+        cap_changed
+    }
+}
+
+struct AppState {
+    bridge: WaylandBridge,
+    apps: AppRegistry,
+    favorites: Vec<String>,
+    css_provider: gtk::CssProvider,
+    tx: glib::Sender<AppMsg>,
+    running: Arc<AtomicBool>,
+
+    _css_mon: Option<gio::FileMonitor>,
+    _fav_mon: Option<gio::FileMonitor>,
+    _dbus_mon: Option<gio::DBusConnection>,
+    bri_proxy: Option<gio::DBusProxy>,
+    _ipc_listener: Option<UnixListener>,
+
+    // Windows & layouts
+    trigger_win: gtk::Window,
+    backdrop_win: gtk::Window,
+    docks: Vec<DockBar>,
+    center_win: gtk::Window,
+    center_panel: gtk::Box,
+    center_layout: gtk::Layout,
+    center_stack: gtk::Stack,
+    detail_scroll: gtk::ScrolledWindow,
+    detail_box: gtk::Box,
+    detail_title_lbl: gtk::Label,
+    detail_actions_box: gtk::Box,
+    overflow_win: gtk::Window,
+    overflow_list_box: gtk::Box,
+    overflow_title_lbl: gtk::Label,
+    toast_win: gtk::Window,
+    toast_card: gtk::Box,
+
+    // Shared dock state & center navigation
+    overflow_apps: Vec<OverflowAppEntry>,
+    dock_apps_cap: usize,
+    back_btn: gtk::Button,
 
     // Main Control Center widgets
     center_time_lbl: gtk::Label,
@@ -191,10 +319,10 @@ struct AppState {
     notif_list_box: gtk::Box,
 
     // Runtime & animation state
-    bar_visible: bool,
     bar_pinned: bool,
-    pointer_on_bar: bool,
+    hide_seq: u64,
     center_open: bool,
+    overflow_open: bool,
     center_view: CenterView,
     clock_trigger: bool,
     power_menu_open: bool,
@@ -209,11 +337,6 @@ struct AppState {
     mic_debounce: Option<glib::SourceId>,
     bri_debounce: Option<glib::SourceId>,
     updating_sliders: Rc<Cell<bool>>,
-
-    dock_anim: SlideAnim,
-    dock_x_shown: f64,
-    dock_x_hidden: f64,
-    dock_size: (i32, i32),
 
     center_anim: SlideAnim,
     center_x_shown: f64,
@@ -231,6 +354,8 @@ struct AppState {
     notif_dnd_btn: Option<gtk::Button>,
     last_btn_anim_ts: f64,
     media: MediaInfo,
+    last_audio: Option<AudioSnapshot>,
+    last_net: Option<NetBtPowerSnapshot>,
     last_net_sample: Option<(f64, u64, u64)>,
 
     // Notifications & toasts
@@ -502,6 +627,65 @@ impl AppState {
         win.hide();
     }
 
+    fn any_bar_visible(&self) -> bool {
+        self.docks.iter().any(|d| d.visible)
+    }
+
+    fn visible_dock_count(&self) -> usize {
+        self.docks.iter().filter(|d| d.visible).count()
+    }
+
+    fn pointer_on_any_bar(&self) -> bool {
+        self.docks.iter().any(|d| d.visible && d.hovering)
+    }
+
+    fn dock_pill_w(&self) -> i32 {
+        self.docks.first().map(|d| d.pill_w).unwrap_or(62).max(54)
+    }
+
+    fn invalidate_dock_snaps(&mut self) {
+        for dock in &mut self.docks {
+            dock.anim.invalidate_snap();
+        }
+    }
+
+    fn sync_overlay_margins(&self) {
+        let vis = self.visible_dock_count();
+        let pill_w = self.dock_pill_w();
+        let ov_rm = overlay_right_margin(vis.max(1), pill_w);
+        ffi::layer_set_margin(&self.center_win, Edge::Right, ov_rm);
+        ffi::layer_set_margin(&self.overflow_win, Edge::Right, ov_rm);
+        let bot_h = self
+            .docks
+            .first()
+            .map(|d| d.bottom_box.preferred_size().1.height + 16)
+            .unwrap_or(260);
+        ffi::layer_set_margin(&self.overflow_win, Edge::Bottom, bot_h);
+        if self.toast_win.is_visible() {
+            ffi::layer_set_margin(
+                &self.toast_win,
+                Edge::Right,
+                overlay_right_margin(vis, pill_w),
+            );
+        }
+    }
+
+    fn trim_extra_docks(&mut self) {
+        for extra in self.docks.drain(1..) {
+            let mut extra = extra;
+            extra.anim.stop();
+            let wid = extra.wid();
+            if let Some(gw) = extra.bar_win.window() {
+                self.bridge.clear_blur(&gw);
+            }
+            self.blur_cache.remove(&wid);
+            extra.bar_win.hide();
+            unsafe {
+                extra.bar_win.destroy();
+            }
+        }
+    }
+
     fn cancel_dock_timers(&mut self) {
         if let Some(id) = self.hide_timer.take() {
             id.remove();
@@ -509,36 +693,20 @@ impl AppState {
         if let Some(id) = self.fallback_hide_timer.take() {
             id.remove();
         }
-        self.dock_anim.stop();
+        for dock in &mut self.docks {
+            dock.anim.stop();
+        }
     }
 
-    fn sync_dock_geometry(&mut self, _snap: bool) {
-        let (_, apps_nat) = self.apps_box.preferred_size();
-        let target_apps_h = apps_nat.height.clamp(44, 540);
-        if self.apps_scroll.min_content_height() != target_apps_h {
-            self.apps_scroll.set_min_content_height(target_apps_h);
+    fn sync_dock_geometry(&mut self, _snap: bool) -> bool {
+        let mut cap_changed = false;
+        let mut cap = self.dock_apps_cap;
+        for dock in &mut self.docks {
+            cap_changed |= dock.sync_geometry(&mut cap);
         }
-        let (_, nat) = self.bar_pill.preferred_size();
-        let (pad_l, pad_r, pad_t, pad_b) = (26, 8, 20, 20);
-        let win_w = pad_l + nat.width.max(50) + pad_r;
-        let win_h = pad_t + nat.height.max(120) + pad_b;
-        self.dock_x_shown = pad_l as f64;
-        self.dock_x_hidden = (win_w + 4) as f64;
-
-        if (win_w, win_h) != self.dock_size {
-            self.dock_size = (win_w, win_h);
-            self.dock_layout.set_size_request(win_w, win_h);
-            self.dock_layout.set_size(win_w as u32, win_h as u32);
-            self.bar_win.resize(win_w, win_h);
-            self.dock_anim.invalidate_snap();
-            if !self.dock_anim.active {
-                self.dock_anim.pos = if self.bar_visible {
-                    self.dock_x_shown
-                } else {
-                    self.dock_x_hidden
-                };
-            }
-        }
+        self.dock_apps_cap = cap;
+        self.sync_overlay_margins();
+        cap_changed
     }
 
     fn sync_center_geometry(&mut self, _snap: bool) {
@@ -577,14 +745,18 @@ impl AppState {
 
     fn sync_media_visibility(&self) {
         if self.media.has_media() {
-            if self.bar_visible {
-                reveal_widget(self.bar_media_btn.upcast_ref());
+            for dock in &self.docks {
+                if dock.visible {
+                    reveal_widget(dock.bar_media_btn.upcast_ref());
+                }
             }
             if self.center_open {
                 reveal_widget(self.media_card.upcast_ref());
             }
         } else {
-            self.bar_media_btn.hide();
+            for dock in &self.docks {
+                dock.bar_media_btn.hide();
+            }
             self.media_card.hide();
         }
     }
@@ -597,19 +769,21 @@ impl AppState {
         };
         let clock_on = active == Some(CenterView::Main) && self.clock_trigger;
         let center_on = active == Some(CenterView::Main) && !self.clock_trigger;
-        set_class(&self.dock_wifi_btn, "active", active == Some(CenterView::Wifi));
-        set_class(&self.dock_bt_btn, "active", active == Some(CenterView::Bluetooth));
-        set_class(&self.bar_vol_btn, "active", active == Some(CenterView::Audio));
-        set_class(&self.bar_bri_btn, "active", active == Some(CenterView::Display));
-        set_class(&self.bar_bat_btn, "active", active == Some(CenterView::Battery));
-        set_class(&self.clock_btn, "active", clock_on);
-        set_class(
-            &self.notif_btn,
-            "active",
-            active == Some(CenterView::Notifications),
-        );
-        set_class(&self.center_btn, "active", center_on);
-        self.dock_anim.invalidate_snap();
+        for dock in &mut self.docks {
+            set_class(&dock.dock_wifi_btn, "active", active == Some(CenterView::Wifi));
+            set_class(&dock.dock_bt_btn, "active", active == Some(CenterView::Bluetooth));
+            set_class(&dock.bar_vol_btn, "active", active == Some(CenterView::Audio));
+            set_class(&dock.bar_bri_btn, "active", active == Some(CenterView::Display));
+            set_class(&dock.bar_bat_btn, "active", active == Some(CenterView::Battery));
+            set_class(&dock.clock_btn, "active", clock_on);
+            set_class(
+                &dock.notif_btn,
+                "active",
+                active == Some(CenterView::Notifications),
+            );
+            set_class(&dock.center_btn, "active", center_on);
+            dock.anim.invalidate_snap();
+        }
     }
 
     fn sync_badge(&mut self) {
@@ -623,31 +797,40 @@ impl AppState {
         if self.center_view == CenterView::Notifications {
             self.detail_title_lbl.set_text(&title);
         }
-        set_class(&self.bar_notif_badge, "dnd", self.dnd);
-        if self.unread_count > 0 {
-            self.bar_notif_badge
-                .set_text(&self.unread_count.min(99).to_string());
-            if self.bar_visible {
-                self.bar_notif_badge.show();
+        let unread = self.unread_count;
+        let dnd = self.dnd;
+        for dock in &mut self.docks {
+            dock.bar_bell_icon.set_text(if dnd { "󰂛" } else { "󰂚" });
+            set_class(&dock.bar_notif_badge, "dnd", dnd);
+            if unread > 0 {
+                dock.bar_notif_badge
+                    .set_text(&unread.min(99).to_string());
+                if dock.visible {
+                    dock.bar_notif_badge.show();
+                }
+            } else {
+                dock.bar_notif_badge.hide();
             }
-        } else {
-            self.bar_notif_badge.hide();
+            dock.anim.invalidate_snap();
         }
-        self.dock_anim.invalidate_snap();
     }
 
     fn refresh_clock(&mut self) {
         let lt = local_time_parts();
-        self.bar_hour_lbl.set_text(&lt.hour);
-        self.bar_min_lbl.set_text(&lt.min);
+        for dock in &mut self.docks {
+            dock.bar_hour_lbl.set_text(&lt.hour);
+            dock.bar_min_lbl.set_text(&lt.min);
+            dock.anim.invalidate_snap();
+        }
         self.center_time_lbl.set_text(&lt.hhmm);
         self.center_date_lbl.set_text(&lt.full_date);
-        self.dock_anim.invalidate_snap();
     }
 
     fn refresh_battery(&mut self) {
         let Some((pct, status)) = query_battery() else {
-            self.bar_bat_btn.hide();
+            for dock in &self.docks {
+                dock.bar_bat_btn.hide();
+            }
             return;
         };
         let charging = status == "Charging" || status == "Full";
@@ -664,28 +847,37 @@ impl AppState {
         } else {
             "󰂃"
         };
-        self.bar_bat_icon.set_text(ico);
-        self.bar_bat_lbl.set_text(&format!("{pct}%"));
-        set_class(&self.bar_bat_btn, "bat-charging", charging);
-        set_class(&self.bar_bat_btn, "bat-crit", !charging && pct <= 15);
-        set_class(
-            &self.bar_bat_btn,
-            "bat-low",
-            !charging && pct > 15 && pct <= 25,
-        );
-        self.dock_anim.invalidate_snap();
+        let pct_txt = format!("{pct}%");
+        for dock in &mut self.docks {
+            dock.bar_bat_icon.set_text(ico);
+            dock.bar_bat_lbl.set_text(&pct_txt);
+            set_class(&dock.bar_bat_btn, "bat-charging", charging);
+            set_class(&dock.bar_bat_btn, "bat-crit", !charging && pct <= 15);
+            set_class(
+                &dock.bar_bat_btn,
+                "bat-low",
+                !charging && pct > 15 && pct <= 25,
+            );
+            dock.anim.invalidate_snap();
+        }
     }
 
-    fn apply_bri_raw(&mut self, raw: i32) {
-        let pct = ((raw as f64 * 100.0 / self.bri_max.max(1) as f64).round() as i32).clamp(1, 100);
+    fn apply_bri_pct(&mut self, pct: i32) {
         self.bri_pct = pct;
         let txt = format!("{pct}%");
-        self.bar_bri_lbl.set_text(&txt);
+        for dock in &mut self.docks {
+            dock.bar_bri_lbl.set_text(&txt);
+            dock.anim.invalidate_snap();
+        }
         self.bri_pct_lbl.set_text(&txt);
         self.updating_sliders.set(true);
         self.bri_scale.set_value(pct.max(5) as f64);
         self.updating_sliders.set(false);
-        self.dock_anim.invalidate_snap();
+    }
+
+    fn apply_bri_raw(&mut self, raw: i32) {
+        let pct = ((raw as f64 * 100.0 / self.bri_max.max(1) as f64).round() as i32).clamp(1, 100);
+        self.apply_bri_pct(pct);
     }
 
     fn set_brightness_pct(&self, pct: i32) {
@@ -714,6 +906,7 @@ impl AppState {
     }
 
     fn apply_audio(&mut self, snap: AudioSnapshot) {
+        self.last_audio = Some(snap.clone());
         self.sinks = snap.sinks;
         self.default_sink = snap.default_sink;
 
@@ -726,13 +919,17 @@ impl AppState {
         } else {
             "󰕾"
         };
-        self.bar_vol_icon.set_text(v_ico);
-        self.bar_vol_lbl.set_text(&if snap.vol_muted {
+        let vol_txt = if snap.vol_muted {
             "Mute".into()
         } else {
             format!("{}%", snap.vol_pct)
-        });
-        set_class(&self.bar_vol_btn, "muted", snap.vol_muted);
+        };
+        for dock in &mut self.docks {
+            dock.bar_vol_icon.set_text(v_ico);
+            dock.bar_vol_lbl.set_text(&vol_txt);
+            set_class(&dock.bar_vol_btn, "muted", snap.vol_muted);
+            dock.anim.invalidate_snap();
+        }
 
         self.vol_mute_icon.set_text(v_ico);
         set_class(&self.vol_mute_btn, "muted", snap.vol_muted);
@@ -747,28 +944,33 @@ impl AppState {
         self.vol_scale.set_value(snap.vol_pct.min(100) as f64);
         self.mic_scale.set_value(snap.mic_pct.min(100) as f64);
         self.updating_sliders.set(false);
-        self.dock_anim.invalidate_snap();
     }
 
     fn apply_net_bt_power(&mut self, snap: NetBtPowerSnapshot) {
+        self.last_net = Some(snap.clone());
         self.wifi_on = snap.wifi_on;
         self.bt_on = snap.bt_on;
         self.power_profile = snap.power_profile.clone();
 
-        self.bar_wifi_icon.set_text(if snap.wifi_on && !snap.wifi_ssid.is_empty() {
+        let wifi_ico = if snap.wifi_on && !snap.wifi_ssid.is_empty() {
             "󰤨"
         } else if snap.wifi_on {
             "󰤯"
         } else {
             "󰤭"
-        });
-        self.bar_bt_icon.set_text(if snap.bt_on && !snap.bt_device.is_empty() {
+        };
+        let bt_ico = if snap.bt_on && !snap.bt_device.is_empty() {
             "󰂱"
         } else if snap.bt_on {
             "󰂯"
         } else {
             "󰂲"
-        });
+        };
+        for dock in &mut self.docks {
+            dock.bar_wifi_icon.set_text(wifi_ico);
+            dock.bar_bt_icon.set_text(bt_ico);
+            dock.anim.invalidate_snap();
+        }
 
         let wifi_sub = if !snap.wifi_ssid.is_empty() {
             snap.wifi_ssid.as_str()
@@ -798,7 +1000,6 @@ impl AppState {
         self.qs_power.icon.set_text(p_ico);
         set_class(&self.qs_power.shell, "active", p_act);
         self.qs_power.sub.set_text(p_sub);
-        self.dock_anim.invalidate_snap();
     }
 
     fn apply_media(&mut self, info: MediaInfo) {
@@ -816,12 +1017,13 @@ impl AppState {
             } else {
                 info.status.clone()
             };
-            self.bar_media_icon
-                .set_text(if playing { "󰏤" } else { "󰐊" });
-            self.bar_media_btn.set_tooltip_text(Some(&format!(
-                "{title}\n{artist}\nClick: Play/Pause • Right-click: Next"
-            )));
-            set_class(&self.bar_media_btn, "playing", playing);
+            let tip = format!("{title}\n{artist}\nClick: Play/Pause • Right-click: Next");
+            let ico = if playing { "󰏤" } else { "󰐊" };
+            for dock in &self.docks {
+                dock.bar_media_icon.set_text(ico);
+                dock.bar_media_btn.set_tooltip_text(Some(&tip));
+                set_class(&dock.bar_media_btn, "playing", playing);
+            }
 
             let player_lbl = if info.player.is_empty() {
                 "MEDIA".to_string()
@@ -840,6 +1042,23 @@ impl AppState {
         self.sync_media_visibility();
         self.sync_dock_geometry(true);
         self.sync_center_geometry(true);
+    }
+
+    fn sync_all_docks_state(&mut self) {
+        self.refresh_clock();
+        self.refresh_battery();
+        let bri = self.bri_pct;
+        self.apply_bri_pct(bri);
+        if let Some(a) = self.last_audio.clone() {
+            self.apply_audio(a);
+        }
+        if let Some(n) = self.last_net.clone() {
+            self.apply_net_bt_power(n);
+        }
+        let m = self.media.clone();
+        self.apply_media(m);
+        self.sync_badge();
+        self.sync_dock_highlights();
     }
 
     fn hide_toast(&mut self) {
@@ -886,10 +1105,13 @@ fn attach_sliding_blur(
 
         let (anim_active, anim_x) = {
             let mut st = app_draw.borrow_mut();
-            let anim = if is_dock {
-                &mut st.dock_anim
+            let anim_opt = if is_dock {
+                st.docks.iter_mut().find(|d| d.wid() == wid).map(|d| &mut d.anim)
             } else {
-                &mut st.center_anim
+                Some(&mut st.center_anim)
+            };
+            let Some(anim) = anim_opt else {
+                return glib::Propagation::Proceed;
             };
             if anim.active && anim.snapshot.is_none() && w.is_drawable() {
                 anim.snapshot = capture_widget_snapshot(w, &target);
@@ -923,7 +1145,10 @@ fn attach_sliding_blur(
 
             let st = app_draw.borrow();
             let snap_opt = if is_dock {
-                st.dock_anim.snapshot.as_ref()
+                st.docks
+                    .iter()
+                    .find(|d| d.wid() == wid)
+                    .and_then(|d| d.anim.snapshot.as_ref())
             } else {
                 st.center_anim.snapshot.as_ref()
             };
@@ -976,12 +1201,14 @@ fn attach_sliding_blur(
                 st.bridge.clear_blur(&gw);
             }
             st.blur_cache.remove(&wid);
-            let anim = if is_dock {
-                &mut st.dock_anim
+            let anim_opt = if is_dock {
+                st.docks.iter_mut().find(|d| d.wid() == wid).map(|d| &mut d.anim)
             } else {
-                &mut st.center_anim
+                Some(&mut st.center_anim)
             };
-            anim.snapshot = None;
+            if let Some(anim) = anim_opt {
+                anim.snapshot = None;
+            }
         }
     });
 }
@@ -1022,17 +1249,23 @@ fn attach_toast_blur(app: &SharedApp, win: &gtk::Window, widget: &gtk::Widget, r
 
 fn run_spring(
     app: &SharedApp,
-    is_dock: bool,
+    target_wid: Option<usize>,
     target_x: f64,
     opening: bool,
     on_done: Option<Box<dyn Fn()>>,
 ) {
     let win = {
         let mut st = app.borrow_mut();
-        let (win, anim) = if is_dock {
-            (st.bar_win.clone(), &mut st.dock_anim)
+        let pair = if let Some(wid) = target_wid {
+            st.docks
+                .iter_mut()
+                .find(|d| d.wid() == wid)
+                .map(|d| (d.bar_win.clone(), &mut d.anim))
         } else {
-            (st.center_win.clone(), &mut st.center_anim)
+            Some((st.center_win.clone(), &mut st.center_anim))
+        };
+        let Some((win, anim)) = pair else {
+            return;
         };
         anim.stop();
         if (anim.pos - target_x).abs() < 0.5 {
@@ -1069,10 +1302,16 @@ fn run_spring(
 
         let finished = {
             let mut st = app_c.borrow_mut();
-            let anim = if is_dock {
-                &mut st.dock_anim
+            let anim_opt = if let Some(wid) = target_wid {
+                st.docks
+                    .iter_mut()
+                    .find(|d| d.wid() == wid)
+                    .map(|d| &mut d.anim)
             } else {
-                &mut st.center_anim
+                Some(&mut st.center_anim)
+            };
+            let Some(anim) = anim_opt else {
+                return glib::ControlFlow::Break;
             };
 
             if let Some(dt) = dt_opt {
@@ -1092,6 +1331,11 @@ fn run_spring(
                 anim.active = false;
                 anim.snapshot = None;
                 anim.tick = None;
+                if let Some(wid) = target_wid {
+                    if let Some(d) = st.docks.iter().find(|d| d.wid() == wid) {
+                        d.sync_input_region();
+                    }
+                }
             }
             w.queue_draw();
             done
@@ -1107,95 +1351,259 @@ fn run_spring(
     });
 
     let mut st = app.borrow_mut();
-    if is_dock {
-        st.dock_anim.tick = Some(tick_id);
+    if let Some(wid) = target_wid {
+        if let Some(d) = st.docks.iter_mut().find(|d| d.wid() == wid) {
+            d.anim.tick = Some(tick_id);
+        }
     } else {
         st.center_anim.tick = Some(tick_id);
     }
 }
 
-fn show_bar(app: &SharedApp, initial_peek: bool) {
-    let (target_x, schedule_fallback, just_revealed) = {
+fn schedule_fallback_hide(app: &SharedApp, delay_ms: u64) {
+    let mut st = app.borrow_mut();
+    if let Some(id) = st.fallback_hide_timer.take() {
+        id.remove();
+    }
+    if st.bar_pinned || st.center_open || st.overflow_open {
+        return;
+    }
+    let app_c = app.clone();
+    let id = glib::timeout_add_local_once(Duration::from_millis(delay_ms), move || {
+        let should_hide = {
+            let mut st = app_c.borrow_mut();
+            st.fallback_hide_timer = None;
+            !st.pointer_on_any_bar() && !st.center_open && !st.overflow_open && !st.bar_pinned
+        };
+        if should_hide {
+            hide_bar(&app_c);
+        }
+    });
+    st.fallback_hide_timer = Some(id);
+}
+
+fn show_dock_slot(app: &SharedApp, slot: usize, initial_peek: bool) {
+    let created = { slot >= app.borrow().docks.len() };
+    if created {
+        let dock = build_dock_bar(slot);
+        wire_dock_bar(app, &dock);
+        {
+            let mut st = app.borrow_mut();
+            st.docks.push(dock);
+            st.sync_all_docks_state();
+            st.sync_dock_geometry(false);
+        }
+        // Populate dock apps before mapping so size and margin settle cleanly on frame 1.
+        rebuild_apps_dock(app);
+    }
+
+    let (wid, target_x, schedule_fallback, just_revealed_first, need_rebuild) = {
         let mut st = app.borrow_mut();
-        st.cancel_dock_timers();
+        st.hide_seq = st.hide_seq.wrapping_add(1);
+        if let Some(id) = st.hide_timer.take() {
+            id.remove();
+        }
+        if let Some(id) = st.fallback_hide_timer.take() {
+            id.remove();
+        }
         st.trigger_win.hide();
-        let was_hidden = !st.bar_visible;
-        if was_hidden {
+        let was_any_visible = st.any_bar_visible();
+        let mut cap_changed = false;
+        let was_slot_hidden = !st.docks[slot].visible;
+        if was_slot_hidden {
             st.refresh_clock();
             st.refresh_battery();
-            st.sync_dock_geometry(false);
-            st.bar_visible = true;
-            st.dock_anim.pos = st.dock_x_hidden;
-            st.dock_anim.vel = 0.0;
-            st.dock_anim.active = true;
-            st.dock_anim.snapshot = None;
-            st.dock_layout.move_(&st.bar_pill, st.dock_x_shown as i32, 20);
-            st.bar_win.show_all();
+            cap_changed |= st.sync_dock_geometry(false);
+            let show_ov = !st.overflow_apps.is_empty();
+            {
+                let d = &mut st.docks[slot];
+                d.visible = true;
+                d.anim.stop();
+                d.anim.pos = d.x_hidden;
+                d.anim.vel = 0.0;
+                d.anim.active = true;
+                d.anim.snapshot = None;
+                d.dock_layout.move_(&d.bar_pill, d.x_shown as i32, 0);
+                d.bar_win.show_all();
+                d.sync_input_region();
+                if show_ov {
+                    reveal_widget(d.overflow_btn.upcast_ref());
+                } else {
+                    d.overflow_btn.hide();
+                }
+            }
             st.sync_media_visibility();
             st.sync_badge();
-            st.sync_dock_geometry(false);
+            cap_changed |= st.sync_dock_geometry(false);
+        } else {
+            st.sync_overlay_margins();
         }
-        if st.toast_win.is_visible() {
-            ffi::layer_set_margin(&st.toast_win, Edge::Right, 74);
-        }
-        (st.dock_x_shown, !st.bar_pinned && !st.center_open, was_hidden)
+        let d = &st.docks[slot];
+        (
+            d.wid(),
+            d.x_shown,
+            !st.bar_pinned && !st.center_open && !st.overflow_open,
+            !was_any_visible && was_slot_hidden,
+            cap_changed,
+        )
     };
-    if just_revealed {
+    if need_rebuild {
+        rebuild_apps_dock(app);
+    }
+    if just_revealed_first {
         refresh_net_bt_power_async(app);
     }
 
-    run_spring(app, true, target_x, true, None);
+    run_spring(app, Some(wid), target_x, true, None);
 
     if schedule_fallback {
-        let delay = if initial_peek { 2400 } else { 1500 };
-        let app_c = app.clone();
-        let id = glib::timeout_add_local_once(Duration::from_millis(delay), move || {
-            let should_hide = {
-                let mut st = app_c.borrow_mut();
-                st.fallback_hide_timer = None;
-                !st.pointer_on_bar && !st.center_open && !st.bar_pinned
-            };
-            if should_hide {
-                hide_bar(&app_c);
-            }
-        });
-        app.borrow_mut().fallback_hide_timer = Some(id);
+        schedule_fallback_hide(app, if initial_peek { 2400 } else { 1500 });
+    }
+}
+
+fn show_bar(app: &SharedApp, initial_peek: bool) {
+    let visible_targets: Vec<(usize, f64)> = {
+        let mut st = app.borrow_mut();
+        st.hide_seq = st.hide_seq.wrapping_add(1);
+        if let Some(id) = st.hide_timer.take() {
+            id.remove();
+        }
+        if let Some(id) = st.fallback_hide_timer.take() {
+            id.remove();
+        }
+        st.trigger_win.hide();
+        st.sync_overlay_margins();
+        st.docks
+            .iter()
+            .filter(|d| d.visible)
+            .map(|d| (d.wid(), d.x_shown))
+            .collect()
+    };
+
+    if visible_targets.is_empty() {
+        show_dock_slot(app, 0, initial_peek);
+        return;
+    }
+
+    for (wid, tx) in visible_targets {
+        run_spring(app, Some(wid), tx, true, None);
+    }
+    schedule_fallback_hide(app, if initial_peek { 2400 } else { 1500 });
+}
+
+fn stack_or_show_bar(app: &SharedApp) {
+    let (next_slot, max_slots) = {
+        let st = app.borrow();
+        let vis = st.visible_dock_count();
+        let pill_w = st.dock_pill_w();
+        let mon_w = st
+            .docks
+            .first()
+            .and_then(|d| {
+                gdk::Display::default().and_then(|disp| {
+                    d.bar_win
+                        .window()
+                        .and_then(|gw| disp.monitor_at_window(&gw))
+                        .or_else(|| disp.primary_monitor())
+                        .or_else(|| disp.monitor(0))
+                })
+            })
+            .map(|m| m.geometry().width())
+            .unwrap_or(1440);
+        (vis, max_stack_count(mon_w, pill_w))
+    };
+    if next_slot < max_slots {
+        show_dock_slot(app, next_slot, false);
+    } else {
+        show_bar(app, false);
+    }
+}
+
+fn should_open_from_edge(any_visible: bool, any_animating: bool) -> bool {
+    !any_visible && !any_animating
+}
+
+fn on_edge_event(app: &SharedApp) {
+    let should_open = {
+        let st = app.borrow();
+        should_open_from_edge(st.any_bar_visible(), st.docks.iter().any(|d| d.anim.active))
+    };
+    if should_open {
+        show_bar(app, false);
     }
 }
 
 fn hide_bar(app: &SharedApp) {
-    let target_x = {
+    let (targets, my_seq) = {
         let mut st = app.borrow_mut();
-        if st.center_open || st.bar_pinned {
+        if st.center_open || st.overflow_open || st.bar_pinned {
             return;
         }
         st.cancel_dock_timers();
-        if !st.bar_visible {
-            st.trigger_win.show_all();
+        st.hide_seq = st.hide_seq.wrapping_add(1);
+        let my_seq = st.hide_seq;
+        let vis: Vec<(usize, f64)> = st
+            .docks
+            .iter()
+            .filter(|d| d.visible)
+            .map(|d| (d.wid(), d.x_hidden))
+            .collect();
+        if vis.is_empty() {
+            st.trim_extra_docks();
+            if !st.trigger_win.is_visible() {
+                st.trigger_win.show_all();
+            }
+            st.sync_overlay_margins();
             return;
         }
-        st.dock_x_hidden
+        (vis, my_seq)
     };
 
-    let app_done = app.clone();
-    run_spring(
-        app,
-        true,
-        target_x,
-        false,
-        Some(Box::new(move || {
-            let mut st = app_done.borrow_mut();
-            if !st.center_open && !st.bar_pinned && !st.pointer_on_bar {
-                st.bar_visible = false;
-                let bw = st.bar_win.clone();
-                st.hide_win(&bw);
-                st.trigger_win.show_all();
-                if st.toast_win.is_visible() {
-                    ffi::layer_set_margin(&st.toast_win, Edge::Right, 4);
+    let remaining = Rc::new(Cell::new(targets.len()));
+    for (wid, target_x) in targets {
+        let app_done = app.clone();
+        let rem = remaining.clone();
+        run_spring(
+            app,
+            Some(wid),
+            target_x,
+            false,
+            Some(Box::new(move || {
+                let left = rem.get().saturating_sub(1);
+                rem.set(left);
+                if left > 0 {
+                    return;
                 }
-            }
-        })),
-    );
+                let mut st = app_done.borrow_mut();
+                if st.hide_seq != my_seq
+                    || st.center_open
+                    || st.overflow_open
+                    || st.bar_pinned
+                    || st.pointer_on_any_bar()
+                {
+                    return;
+                }
+                let wins: Vec<gtk::Window> = st
+                    .docks
+                    .iter_mut()
+                    .filter(|d| d.visible)
+                    .map(|d| {
+                        d.visible = false;
+                        d.hovering = false;
+                        d.bar_win.clone()
+                    })
+                    .collect();
+                for win in wins {
+                    st.hide_win(&win);
+                }
+                st.trim_extra_docks();
+                if !st.trigger_win.is_visible() {
+                    st.trigger_win.show_all();
+                }
+                st.sync_overlay_margins();
+            })),
+        );
+    }
 }
 
 fn schedule_hide(app: &SharedApp, delay_ms: u64) {
@@ -1203,7 +1611,7 @@ fn schedule_hide(app: &SharedApp, delay_ms: u64) {
     if let Some(id) = st.hide_timer.take() {
         id.remove();
     }
-    if st.bar_pinned || st.center_open {
+    if st.bar_pinned || st.center_open || st.overflow_open {
         return;
     }
     let app_c = app.clone();
@@ -1211,7 +1619,7 @@ fn schedule_hide(app: &SharedApp, delay_ms: u64) {
         let should_hide = {
             let mut s = app_c.borrow_mut();
             s.hide_timer = None;
-            !s.pointer_on_bar && !s.center_open && !s.bar_pinned
+            !s.pointer_on_any_bar() && !s.center_open && !s.overflow_open && !s.bar_pinned
         };
         if should_hide {
             hide_bar(&app_c);
@@ -1223,7 +1631,7 @@ fn schedule_hide(app: &SharedApp, delay_ms: u64) {
 fn toggle_bar(app: &SharedApp) {
     let hide = {
         let mut st = app.borrow_mut();
-        if st.bar_visible && !st.center_open {
+        if st.any_bar_visible() && !st.center_open && !st.overflow_open {
             st.bar_pinned = false;
             set_class(&st.pin_btn, "active", false);
             true
@@ -1243,7 +1651,7 @@ fn toggle_pin(app: &SharedApp) {
         let mut st = app.borrow_mut();
         st.bar_pinned = !st.bar_pinned;
         set_class(&st.pin_btn, "active", st.bar_pinned);
-        (st.bar_pinned, !st.pointer_on_bar && !st.center_open)
+        (st.bar_pinned, !st.pointer_on_any_bar() && !st.center_open)
     };
     if pinned {
         show_bar(app, false);
@@ -1415,6 +1823,7 @@ fn open_center_view(app: &SharedApp, view: CenterView) {
 }
 
 fn open_center_view_ex(app: &SharedApp, view: CenterView, from_clock: bool) {
+    close_overflow(app);
     let (already_open, cur_view, cur_clock) = {
         let st = app.borrow();
         (st.center_open, st.center_view, st.clock_trigger)
@@ -1469,6 +1878,7 @@ fn open_center_view_ex(app: &SharedApp, view: CenterView, from_clock: bool) {
             st.sink_list_box.hide();
         }
         st.sync_center_geometry(false);
+        st.sync_overlay_margins();
         st.center_x_shown
     };
 
@@ -1476,7 +1886,7 @@ fn open_center_view_ex(app: &SharedApp, view: CenterView, from_clock: bool) {
     refresh_net_bt_power_async(app);
     rebuild_notification_list(app);
     app.borrow_mut().sync_center_geometry(false);
-    run_spring(app, false, target_x, true, None);
+    run_spring(app, None, target_x, true, None);
 }
 
 fn close_center(app: &SharedApp) {
@@ -1497,7 +1907,7 @@ fn close_center(app: &SharedApp) {
     let app_done = app.clone();
     run_spring(
         app,
-        false,
+        None,
         target_x,
         false,
         Some(Box::new(move || {
@@ -1511,7 +1921,7 @@ fn close_center(app: &SharedApp) {
                 let cw = st.center_win.clone();
                 st.hide_win(&cw);
                 st.backdrop_win.hide();
-                !st.pointer_on_bar && !st.bar_pinned
+                !st.pointer_on_any_bar() && !st.bar_pinned
             };
             if need_hide {
                 schedule_hide(&app_done, 350);
@@ -2350,7 +2760,6 @@ fn toggle_dnd(app: &SharedApp) {
         set_class(&st.qs_dnd.shell, "active", dnd);
         st.qs_dnd.sub.set_text(if dnd { "Quiet" } else { "Alerts On" });
         st.qs_dnd.icon.set_text(if dnd { "󰂛" } else { "󰂚" });
-        st.bar_bell_icon.set_text(if dnd { "󰂛" } else { "󰂚" });
         if let Some(ref btn) = st.notif_dnd_btn {
             set_class(btn, "active", dnd);
         }
@@ -2482,9 +2891,190 @@ fn update_app_tile_tooltip(
     }
 }
 
+fn partition_dock_entries(
+    entries: Vec<DockEntry>,
+    cap: usize,
+) -> (Vec<DockEntry>, Vec<DockEntry>) {
+    if cap == 0 || entries.len() <= cap {
+        return (entries, Vec::new());
+    }
+    let limit = cap.saturating_sub(1).max(1);
+    let mut keep = vec![false; entries.len()];
+    let mut kept = 0usize;
+
+    // Keep focused and running apps visible on the dock first so open unpinned apps are never buried.
+    for (i, (_, _, wins)) in entries.iter().enumerate() {
+        if kept >= limit {
+            break;
+        }
+        if wins.iter().any(|w| w.active) {
+            keep[i] = true;
+            kept += 1;
+        }
+    }
+    for (i, (_, _, wins)) in entries.iter().enumerate() {
+        if kept >= limit {
+            break;
+        }
+        if !keep[i] && !wins.is_empty() {
+            keep[i] = true;
+            kept += 1;
+        }
+    }
+    for (i, _) in entries.iter().enumerate() {
+        if kept >= limit {
+            break;
+        }
+        if !keep[i] {
+            keep[i] = true;
+            kept += 1;
+        }
+    }
+
+    let mut visible = Vec::with_capacity(limit);
+    let mut overflow = Vec::with_capacity(entries.len().saturating_sub(limit));
+    for (i, entry) in entries.into_iter().enumerate() {
+        if keep[i] {
+            visible.push(entry);
+        } else {
+            overflow.push(entry);
+        }
+    }
+    (visible, overflow)
+}
+
+fn activate_or_launch_app(
+    app: &SharedApp,
+    key: &str,
+    raw_id: &str,
+    idxs: &[i32],
+    force_new: bool,
+) {
+    if !force_new && !idxs.is_empty() {
+        let mut s = app.borrow_mut();
+        let entry = s.app_cycle_idx.entry(key.to_string()).or_insert(0);
+        let pos = *entry % idxs.len();
+        *entry = (pos + 1) % idxs.len();
+        s.bridge.activate_toplevel(idxs[pos]);
+    } else {
+        launch_app(app, raw_id);
+    }
+}
+
+fn close_overflow(app: &SharedApp) {
+    let need_hide = {
+        let mut st = app.borrow_mut();
+        if !st.overflow_open {
+            return;
+        }
+        st.overflow_open = false;
+        for dock in &mut st.docks {
+            set_class(&dock.overflow_btn, "active", false);
+            dock.anim.invalidate_snap();
+        }
+        let ow = st.overflow_win.clone();
+        st.hide_win(&ow);
+        if !st.center_open {
+            st.backdrop_win.hide();
+        }
+        !st.pointer_on_any_bar() && !st.center_open && !st.bar_pinned
+    };
+    if need_hide {
+        schedule_hide(app, 350);
+    }
+}
+
+fn toggle_overflow(app: &SharedApp) {
+    if app.borrow().overflow_open {
+        close_overflow(app);
+        return;
+    }
+    if app.borrow().overflow_apps.is_empty() {
+        return;
+    }
+    close_center(app);
+    show_bar(app, false);
+    rebuild_overflow_list(app);
+    let mut st = app.borrow_mut();
+    st.overflow_open = true;
+    for dock in &mut st.docks {
+        set_class(&dock.overflow_btn, "active", true);
+        dock.anim.invalidate_snap();
+    }
+    st.sync_overlay_margins();
+    st.backdrop_win.show_all();
+    st.overflow_win.show_all();
+}
+
+fn rebuild_overflow_list(app: &SharedApp) {
+    let (list_box, title_lbl, items) = {
+        let st = app.borrow();
+        (
+            st.overflow_list_box.clone(),
+            st.overflow_title_lbl.clone(),
+            st.overflow_apps.clone(),
+        )
+    };
+    title_lbl.set_text(&format!("More Apps ({})", items.len()));
+    clear_box(&list_box);
+
+    for item in items {
+        let b = gtk::Button::new();
+        b.style_context().add_class("sink-row");
+        let is_running = !item.wins.is_empty();
+        let is_focused = item.wins.iter().any(|w| w.active);
+        set_class(&b, "active", is_focused);
+
+        let row = gtk::Box::new(gtk::Orientation::Horizontal, 8);
+        let (icon_img, name) = {
+            let mut st = app.borrow_mut();
+            let img = st.apps.make_icon_widget(&item.raw_id, 28);
+            let nm = st
+                .apps
+                .resolve(&item.raw_id)
+                .map(|a| a.display_name().to_string())
+                .unwrap_or_else(|| item.raw_id.clone());
+            (img, nm)
+        };
+        let lbl = gtk::Label::new(Some(&truncate(&name, 22)));
+        lbl.set_xalign(0.0);
+        row.pack_start(&icon_img, false, false, 0);
+        row.pack_start(&lbl, true, true, 0);
+        if is_running {
+            let dot = gtk::Box::new(gtk::Orientation::Horizontal, 0);
+            dot.set_valign(gtk::Align::Center);
+            dot.style_context().add_class("overflow-dot");
+            set_class(&dot, "focused", is_focused);
+            row.pack_end(&dot, false, false, 0);
+        }
+        b.add(&row);
+        update_app_tile_tooltip(&app.borrow().apps, &b, &item.raw_id, &item.wins);
+
+        let idxs: Vec<i32> = item.wins.iter().map(|w| w.idx).collect();
+        let key_c = item.key.clone();
+        let raw_c = item.raw_id.clone();
+        let app_c = app.clone();
+        b.connect_button_press_event(move |_, ev| {
+            let shift = ev.state().contains(gdk::ModifierType::SHIFT_MASK);
+            if ev.button() == 2 || (ev.button() == 1 && shift) {
+                activate_or_launch_app(&app_c, &key_c, &raw_c, &idxs, true);
+                close_overflow(&app_c);
+                return glib::Propagation::Stop;
+            }
+            if ev.button() == 1 {
+                activate_or_launch_app(&app_c, &key_c, &raw_c, &idxs, false);
+                close_overflow(&app_c);
+                return glib::Propagation::Stop;
+            }
+            glib::Propagation::Proceed
+        });
+        list_box.pack_start(&b, false, false, 0);
+    }
+    list_box.show_all();
+}
+
 fn rebuild_apps_dock(app: &SharedApp) {
     let mut st = app.borrow_mut();
-    let apps_box = st.apps_box.clone();
 
     let toplevels = st.bridge.toplevels();
     let mut running_by_key: HashMap<String, Vec<ffi::ToplevelInfo>> = HashMap::new();
@@ -2492,21 +3082,25 @@ fn rebuild_apps_dock(app: &SharedApp) {
     let mut seen_extra: HashSet<String> = HashSet::new();
 
     for tl in toplevels {
-        if tl.app_id.is_empty() {
+        let raw_id = if !tl.app_id.is_empty() {
+            tl.app_id.clone()
+        } else if !tl.title.is_empty() {
+            format!("window:{}", tl.title.to_ascii_lowercase())
+        } else {
             continue;
-        }
-        let key = st.apps.canonical_key(&tl.app_id);
+        };
+        let key = st.apps.canonical_key(&raw_id);
         running_by_key
             .entry(key.clone())
             .or_default()
-            .push(tl.clone());
+            .push(tl);
         if seen_extra.insert(key.clone()) {
-            extra_order.push((key, tl.app_id));
+            extra_order.push((key, raw_id));
         }
     }
 
     let mut shown_keys: HashSet<String> = HashSet::new();
-    let mut entries: Vec<(String, String, Vec<ffi::ToplevelInfo>)> = Vec::new();
+    let mut entries: Vec<DockEntry> = Vec::new();
 
     let favs = st.favorites.clone();
     for fav in favs {
@@ -2523,108 +3117,162 @@ fn rebuild_apps_dock(app: &SharedApp) {
         }
     }
 
-    // Update existing buttons in place when app list order is unchanged so hover/focus fade smoothly.
-    let same_order = st.dock_apps.len() == entries.len()
-        && st
-            .dock_apps
-            .iter()
-            .zip(entries.iter())
-            .all(|(slot, (k, _, _))| slot.key == *k);
-    if same_order {
-        for (idx, (_, _, wins)) in entries.into_iter().enumerate() {
+    let (visible_entries, overflow_entries) = partition_dock_entries(entries, st.dock_apps_cap);
+    st.overflow_apps = overflow_entries
+        .into_iter()
+        .map(|(key, raw_id, wins)| OverflowAppEntry { key, raw_id, wins })
+        .collect();
+
+    let ov_count = st.overflow_apps.len();
+    if ov_count == 0 && st.overflow_open {
+        st.overflow_open = false;
+        let ow = st.overflow_win.clone();
+        st.hide_win(&ow);
+        if !st.center_open {
+            st.backdrop_win.hide();
+        }
+    }
+
+    let dock_count = st.docks.len();
+    for idx in 0..dock_count {
+        let dock_visible = st.docks[idx].visible;
+        if ov_count == 0 {
+            st.docks[idx].overflow_btn.hide();
+            set_class(&st.docks[idx].overflow_btn, "active", false);
+        } else {
+            st.docks[idx]
+                .overflow_btn
+                .set_tooltip_text(Some(&format!("{ov_count} more apps")));
+            if dock_visible {
+                reveal_widget(st.docks[idx].overflow_btn.upcast_ref());
+            }
+        }
+
+        // Update existing buttons in place when app list order is unchanged so hover/focus fade smoothly.
+        let same_order = st.docks[idx].dock_apps.len() == visible_entries.len()
+            && st.docks[idx]
+                .dock_apps
+                .iter()
+                .zip(visible_entries.iter())
+                .all(|(slot, (k, _, _))| slot.key == *k);
+        if same_order {
+            for (bidx, (_, _, wins)) in visible_entries.iter().enumerate() {
+                let is_running = !wins.is_empty();
+                let is_focused = wins.iter().any(|w| w.active);
+                let (btn, dot, raw_id, win_indices) = {
+                    let slot = &st.docks[idx].dock_apps[bidx];
+                    (
+                        slot.btn.clone(),
+                        slot.dot.clone(),
+                        slot.raw_id.clone(),
+                        slot.win_indices.clone(),
+                    )
+                };
+                set_class(&btn, "running", is_running);
+                set_class(&btn, "focused", is_focused);
+                set_class(&dot, "focused", is_focused);
+                set_class(&dot, "running", !is_focused && is_running);
+                *win_indices.borrow_mut() = wins.iter().map(|w| w.idx).collect();
+                update_app_tile_tooltip(&st.apps, &btn, &raw_id, wins);
+            }
+            st.docks[idx].anim.invalidate_snap();
+            continue;
+        }
+
+        let apps_box = st.docks[idx].apps_box.clone();
+        clear_box(&apps_box);
+        st.docks[idx].dock_apps.clear();
+
+        let mut new_slots = Vec::with_capacity(visible_entries.len());
+        for (key, raw_id, wins) in &visible_entries {
+            let btn = gtk::Button::new();
+            btn.style_context().add_class("app-tile");
             let is_running = !wins.is_empty();
             let is_focused = wins.iter().any(|w| w.active);
-            let slot = &st.dock_apps[idx];
-            set_class(&slot.btn, "running", is_running);
-            set_class(&slot.btn, "focused", is_focused);
-            set_class(&slot.dot, "focused", is_focused);
-            set_class(&slot.dot, "running", !is_focused && is_running);
-            *slot.win_indices.borrow_mut() = wins.iter().map(|w| w.idx).collect();
-            update_app_tile_tooltip(&st.apps, &slot.btn, &slot.raw_id, &wins);
-        }
-        st.dock_anim.invalidate_snap();
-        return;
-    }
-
-    clear_box(&apps_box);
-    st.dock_apps.clear();
-
-    for (key, raw_id, wins) in entries {
-        let btn = gtk::Button::new();
-        btn.style_context().add_class("app-tile");
-        let is_running = !wins.is_empty();
-        let is_focused = wins.iter().any(|w| w.active);
-        if is_running {
-            btn.style_context().add_class("running");
-        }
-        if is_focused {
-            btn.style_context().add_class("focused");
-        }
-
-        let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
-        let icon_img = st.apps.make_icon_widget(&raw_id, 26);
-        icon_img.set_halign(gtk::Align::Center);
-        icon_img.set_valign(gtk::Align::Center);
-
-        let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
-        dot.set_valign(gtk::Align::Center);
-        dot.style_context().add_class("app-dot");
-        if is_focused {
-            dot.style_context().add_class("focused");
-        } else if is_running {
-            dot.style_context().add_class("running");
-        }
-
-        row.pack_start(&icon_img, true, true, 0);
-        row.pack_end(&dot, false, false, 0);
-        btn.add(&row);
-
-        update_app_tile_tooltip(&st.apps, &btn, &raw_id, &wins);
-
-        let win_indices = Rc::new(RefCell::new(wins.iter().map(|w| w.idx).collect::<Vec<i32>>()));
-        let win_c = win_indices.clone();
-        let raw_c = raw_id.clone();
-        let key_c = key.clone();
-        let app_c = app.clone();
-        btn.connect_button_press_event(move |_, ev| {
-            let shift = ev.state().contains(gdk::ModifierType::SHIFT_MASK);
-            if ev.button() == 2 || (ev.button() == 1 && shift) {
-                launch_app(&app_c, &raw_c);
-                return glib::Propagation::Stop;
+            if is_running {
+                btn.style_context().add_class("running");
             }
-            if ev.button() == 1 {
-                let idxs = win_c.borrow();
-                if !idxs.is_empty() {
-                    let mut s = app_c.borrow_mut();
-                    let entry = s.app_cycle_idx.entry(key_c.clone()).or_insert(0);
-                    let pos = *entry % idxs.len();
-                    *entry = (pos + 1) % idxs.len();
-                    s.bridge.activate_toplevel(idxs[pos]);
-                } else {
-                    launch_app(&app_c, &raw_c);
+            if is_focused {
+                btn.style_context().add_class("focused");
+            }
+
+            let row = gtk::Box::new(gtk::Orientation::Horizontal, 3);
+            let icon_img = st.apps.make_icon_widget(raw_id, 36);
+            icon_img.set_halign(gtk::Align::Center);
+            icon_img.set_valign(gtk::Align::Center);
+
+            let dot = gtk::Box::new(gtk::Orientation::Vertical, 0);
+            dot.set_valign(gtk::Align::Center);
+            dot.style_context().add_class("app-dot");
+            if is_focused {
+                dot.style_context().add_class("focused");
+            } else if is_running {
+                dot.style_context().add_class("running");
+            }
+
+            row.pack_start(&icon_img, true, true, 0);
+            row.pack_end(&dot, false, false, 0);
+            btn.add(&row);
+
+            update_app_tile_tooltip(&st.apps, &btn, raw_id, wins);
+
+            let win_indices = Rc::new(RefCell::new(wins.iter().map(|w| w.idx).collect::<Vec<i32>>()));
+            let win_c = win_indices.clone();
+            let raw_c = raw_id.clone();
+            let key_c = key.clone();
+            let app_c = app.clone();
+            btn.connect_button_press_event(move |_, ev| {
+                let shift = ev.state().contains(gdk::ModifierType::SHIFT_MASK);
+                if ev.button() == 2 || (ev.button() == 1 && shift) {
+                    activate_or_launch_app(&app_c, &key_c, &raw_c, &win_c.borrow(), true);
+                    return glib::Propagation::Stop;
                 }
-                return glib::Propagation::Stop;
-            }
-            glib::Propagation::Proceed
-        });
+                if ev.button() == 1 {
+                    activate_or_launch_app(&app_c, &key_c, &raw_c, &win_c.borrow(), false);
+                    return glib::Propagation::Stop;
+                }
+                glib::Propagation::Proceed
+            });
 
-        apps_box.pack_start(&btn, false, false, 0);
-        st.dock_apps.push(DockAppSlot {
-            key,
-            raw_id,
-            btn,
-            dot,
-            win_indices,
-        });
+            apps_box.pack_start(&btn, false, false, 0);
+            new_slots.push(DockAppSlot {
+                key: key.clone(),
+                raw_id: raw_id.clone(),
+                btn,
+                dot,
+                win_indices,
+            });
+        }
+        st.docks[idx].dock_apps = new_slots;
+        apps_box.show_all();
+        st.docks[idx].anim.invalidate_snap();
     }
 
-    apps_box.show_all();
+    let need_ov = st.overflow_open;
     st.sync_dock_geometry(true);
+    drop(st);
+    if need_ov {
+        rebuild_overflow_list(app);
+    }
 }
 
 fn launch_app(app: &SharedApp, raw_id: &str) {
     let resolved = app.borrow().apps.resolve(raw_id);
     if let Some(info) = resolved {
+        if let Some(desktop_id) = info.id() {
+            let id_str = desktop_id.to_string();
+            // Run launched apps in their own user scope so restarting liquidbar never terminates them.
+            if Command::new("systemd-run")
+                .args(["--user", "--scope", "--quiet", "--", "gtk-launch", &id_str])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .spawn()
+                .is_ok()
+            {
+                return;
+            }
+        }
         if info.launch(&[], gio::AppLaunchContext::NONE).is_ok() {
             return;
         }
@@ -2776,7 +3424,7 @@ fn show_toast(app: &SharedApp, item: NotificationItem) {
         let mut st = app.borrow_mut();
         st.toast_items.insert(0, item);
         st.toast_items.truncate(3);
-        let rm = if st.bar_visible { 74 } else { 4 };
+        let rm = overlay_right_margin(st.visible_dock_count(), st.dock_pill_w());
         ffi::layer_set_margin(&st.toast_win, Edge::Right, rm);
     }
     rebuild_toast_ui(app);
@@ -3061,9 +3709,18 @@ fn handle_ipc_cmd(app: &SharedApp, cmd: &str) -> String {
             show_bar(app, false);
             "ok\n".into()
         }
+        "stack-bar" | "edge-hit" => {
+            stack_or_show_bar(app);
+            "ok\n".into()
+        }
         "hide-bar" => {
             close_center(app);
+            close_overflow(app);
             hide_bar(app);
+            "ok\n".into()
+        }
+        "toggle-overflow" | "show-overflow" => {
+            toggle_overflow(app);
             "ok\n".into()
         }
         "toggle-center" => {
@@ -3154,92 +3811,25 @@ fn init_ipc_server(app: &SharedApp) {
     });
 }
 
-fn build_and_run() -> i32 {
-    if send_ipc("ping").as_deref() == Some("pong") {
-        eprintln!("liquidbar is already running.");
-        return 0;
-    }
-    if gtk::init().is_err() {
-        eprintln!("failed to initialize GTK");
-        return 1;
-    }
-
-    let bridge = WaylandBridge::init();
-    let apps = AppRegistry::new();
-    let favorites = apps.load_favorites();
-    let css_provider = gtk::CssProvider::new();
-    #[allow(deprecated)]
-    let (tx, rx) = glib::MainContext::channel::<AppMsg>(glib::Priority::DEFAULT);
-    let running = Arc::new(AtomicBool::new(true));
-
-    // --- Window 1: Right-edge hover trigger ---
-    let trigger_win = gtk::Window::new(gtk::WindowType::Toplevel);
-    prep_rgba_window(&trigger_win);
-    ffi::layer_init(&trigger_win);
-    ffi::layer_set_namespace(&trigger_win, "liquidbar-trigger");
-    ffi::layer_set_layer(&trigger_win, Layer::Overlay);
-    ffi::layer_set_anchor(&trigger_win, Edge::Right, true);
-    ffi::layer_set_anchor(&trigger_win, Edge::Top, true);
-    ffi::layer_set_anchor(&trigger_win, Edge::Bottom, true);
-    ffi::layer_set_exclusive_zone(&trigger_win, 0);
-    ffi::layer_set_keyboard_mode(&trigger_win, KeyboardMode::None);
-    let trigger_strip = gtk::DrawingArea::new();
-    trigger_strip.set_size_request(5, -1);
-    trigger_strip.connect_draw(|w, cr| {
-        let a = w.allocation();
-        let (wf, hf) = (a.width() as f64, a.height() as f64);
-        cr.set_operator(cairo::Operator::Source);
-        cr.set_source_rgba(0.0, 0.0, 0.0, 0.005);
-        let _ = cr.paint();
-        let (pw, ph) = (2.0, 74.0);
-        let px = wf - pw - 1.0;
-        let py = (hf - ph) / 2.0;
-        let r = pw / 2.0;
-        cr.set_operator(cairo::Operator::Over);
-        cr.new_sub_path();
-        cr.arc(px + r, py + r, r, PI, 2.0 * PI);
-        cr.arc(px + r, py + ph - r, r, 0.0, PI);
-        cr.close_path();
-        cr.set_source_rgba(0.86, 0.94, 1.0, 0.28);
-        let _ = cr.fill();
-        glib::Propagation::Stop
-    });
-    trigger_win.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::POINTER_MOTION_MASK);
-    trigger_win.add(&trigger_strip);
-    trigger_win.set_default_size(5, 900);
-
-    // --- Window 2: Click-outside backdrop ---
-    let backdrop_win = gtk::Window::new(gtk::WindowType::Toplevel);
-    prep_rgba_window(&backdrop_win);
-    ffi::layer_init(&backdrop_win);
-    ffi::layer_set_namespace(&backdrop_win, "liquidbar-backdrop");
-    ffi::layer_set_layer(&backdrop_win, Layer::Top);
-    for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
-        ffi::layer_set_anchor(&backdrop_win, e, true);
-    }
-    ffi::layer_set_exclusive_zone(&backdrop_win, -1);
-    ffi::layer_set_keyboard_mode(&backdrop_win, KeyboardMode::None);
-    let backdrop_ev = gtk::EventBox::new();
-    backdrop_ev.set_visible_window(false);
-    backdrop_ev.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
-    backdrop_win.add(&backdrop_ev);
-
-    // --- Window 3: Floating Liquid-Glass Right Dock ---
+fn build_dock_bar(slot: usize) -> DockBar {
     let bar_win = gtk::Window::new(gtk::WindowType::Toplevel);
     prep_rgba_window(&bar_win);
     ffi::layer_init(&bar_win);
     ffi::layer_set_namespace(&bar_win, "liquidbar");
     ffi::layer_set_layer(&bar_win, Layer::Overlay);
     ffi::layer_set_anchor(&bar_win, Edge::Right, true);
+    ffi::layer_set_anchor(&bar_win, Edge::Top, true);
+    ffi::layer_set_anchor(&bar_win, Edge::Bottom, true);
     ffi::layer_set_exclusive_zone(&bar_win, 0);
     ffi::layer_set_keyboard_mode(&bar_win, KeyboardMode::None);
-    ffi::layer_set_margin(&bar_win, Edge::Right, 0);
+    ffi::layer_set_margin(&bar_win, Edge::Top, 5);
+    ffi::layer_set_margin(&bar_win, Edge::Bottom, 3);
+    ffi::layer_set_margin(&bar_win, Edge::Right, stack_right_margin(slot, 62));
     bar_win.add_events(gdk::EventMask::ENTER_NOTIFY_MASK | gdk::EventMask::LEAVE_NOTIFY_MASK);
 
     let bar_pill = gtk::Box::new(gtk::Orientation::Vertical, 6);
     bar_pill.style_context().add_class("glass-dock");
 
-    // Top: Centered Arch Launcher + Full-width Overview square (workspaces/windows)
     let (launcher_btn, _) = make_glyph_btn("󰣇", "GeistMono Nerd Font 17", 24);
     launcher_btn.style_context().add_class("dock-chip");
     launcher_btn.style_context().add_class("launcher-btn");
@@ -3255,13 +3845,23 @@ fn build_and_run() -> i32 {
 
     bar_pill.pack_start(&make_divider(), false, false, 0);
 
+    let apps_wrap = gtk::Box::new(gtk::Orientation::Vertical, 3);
     let apps_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
     apps_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
-    apps_scroll.set_propagate_natural_height(true);
-    apps_scroll.set_max_content_height(540);
+    apps_scroll.set_propagate_natural_height(false);
+    apps_scroll.set_min_content_height(44);
     let apps_box = gtk::Box::new(gtk::Orientation::Vertical, 3);
     apps_scroll.add(&apps_box);
-    bar_pill.pack_start(&apps_scroll, false, false, 0);
+
+    let (overflow_btn, _) = make_glyph_btn("󰅃", "GeistMono Nerd Font 15", 22);
+    overflow_btn.style_context().add_class("app-tile");
+    overflow_btn.style_context().add_class("overflow-btn");
+    overflow_btn.set_tooltip_text(Some("More apps"));
+    overflow_btn.set_no_show_all(true);
+
+    apps_wrap.pack_start(&apps_scroll, true, true, 0);
+    apps_wrap.pack_end(&overflow_btn, false, false, 0);
+    bar_pill.pack_start(&apps_wrap, true, true, 0);
 
     bar_pill.pack_start(&make_divider(), false, false, 0);
 
@@ -3313,7 +3913,6 @@ fn build_and_run() -> i32 {
     bar_bri_btn.set_tooltip_text(Some("Click: Display Details • Scroll: Brightness"));
     bottom_box.pack_start(&bar_bri_btn, false, false, 0);
 
-    // Split clickable Wi-Fi + Bluetooth dock pill
     let net_split = gtk::Box::new(gtk::Orientation::Horizontal, 2);
     net_split.style_context().add_class("net-split-box");
     net_split.set_homogeneous(true);
@@ -3381,8 +3980,303 @@ fn build_and_run() -> i32 {
     bar_pill.pack_end(&bottom_box, false, false, 0);
 
     let dock_layout = gtk::Layout::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
-    dock_layout.put(&bar_pill, 26, 20);
+    dock_layout.put(&bar_pill, 26, 0);
     bar_win.add(&dock_layout);
+
+    DockBar {
+        slot,
+        bar_win,
+        bar_pill,
+        dock_layout,
+        launcher_btn,
+        overview_btn,
+        bottom_box,
+        apps_box,
+        dock_apps: Vec::new(),
+        overflow_btn,
+        bar_media_btn,
+        bar_media_icon,
+        bar_vol_btn,
+        bar_vol_icon,
+        bar_vol_lbl,
+        bar_bri_btn,
+        bar_bri_lbl,
+        dock_wifi_btn,
+        bar_wifi_icon,
+        dock_bt_btn,
+        bar_bt_icon,
+        bar_bat_btn,
+        bar_bat_icon,
+        bar_bat_lbl,
+        clock_btn,
+        bar_hour_lbl,
+        bar_min_lbl,
+        notif_btn,
+        center_btn,
+        bar_bell_icon,
+        bar_notif_badge,
+        visible: false,
+        hovering: false,
+        anim: SlideAnim::new(96.0),
+        x_shown: 26.0,
+        x_hidden: 96.0,
+        size: (0, 0),
+        pill_w: 62,
+    }
+}
+
+fn wire_dock_bar(app: &SharedApp, dock: &DockBar) {
+    let wid = dock.wid();
+
+    let a = app.clone();
+    dock.bar_win.connect_realize(move |_| {
+        if let Ok(st) = a.try_borrow() {
+            if let Some(d) = st.docks.iter().find(|d| d.wid() == wid) {
+                d.sync_input_region();
+            }
+        }
+    });
+
+    let a = app.clone();
+    dock.bar_win.connect_enter_notify_event(move |_, _| {
+        let need_reopen = {
+            let mut st = a.borrow_mut();
+            st.hide_seq = st.hide_seq.wrapping_add(1);
+            if let Some(id) = st.hide_timer.take() {
+                id.remove();
+            }
+            if let Some(id) = st.fallback_hide_timer.take() {
+                id.remove();
+            }
+            if let Some(d) = st.docks.iter_mut().find(|d| d.wid() == wid) {
+                d.hovering = true;
+            }
+            st.docks
+                .iter()
+                .any(|d| d.visible && (d.anim.pos - d.x_shown).abs() > 2.0)
+        };
+        if need_reopen {
+            show_bar(&a, false);
+        }
+        glib::Propagation::Proceed
+    });
+
+    let a = app.clone();
+    dock.bar_win.connect_leave_notify_event(move |_, ev| {
+        if ev.detail() == gdk::NotifyType::Inferior || ev.mode() != gdk::CrossingMode::Normal {
+            return glib::Propagation::Proceed;
+        }
+        let still_on = {
+            let mut st = a.borrow_mut();
+            if let Some(d) = st.docks.iter_mut().find(|d| d.wid() == wid) {
+                d.hovering = false;
+            }
+            st.pointer_on_any_bar()
+        };
+        if !still_on {
+            schedule_hide(&a, 450);
+        }
+        glib::Propagation::Proceed
+    });
+
+    let a = app.clone();
+    dock.overflow_btn.connect_clicked(move |_| toggle_overflow(&a));
+
+    dock.bar_vol_btn.connect_scroll_event(move |_, ev| {
+        let delta = match ev.direction() {
+            gdk::ScrollDirection::Up => Some("5%+"),
+            gdk::ScrollDirection::Down => Some("5%-"),
+            gdk::ScrollDirection::Smooth => {
+                let dy = ev.delta().1;
+                if dy.abs() > 0.1 {
+                    Some(if dy > 0.0 { "5%-" } else { "5%+" })
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(d) = delta {
+            spawn_detached("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", d]);
+        }
+        glib::Propagation::Stop
+    });
+    dock.bar_vol_btn.connect_button_press_event(move |_, ev| {
+        if ev.button() == 2 {
+            spawn_detached("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+            return glib::Propagation::Stop;
+        }
+        glib::Propagation::Proceed
+    });
+    let a = app.clone();
+    dock.bar_vol_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Audio));
+
+    let a = app.clone();
+    dock.bar_bri_btn.connect_scroll_event(move |_, ev| {
+        let delta = match ev.direction() {
+            gdk::ScrollDirection::Up => 5,
+            gdk::ScrollDirection::Down => -5,
+            gdk::ScrollDirection::Smooth => {
+                let dy = ev.delta().1;
+                if dy.abs() > 0.1 {
+                    if dy > 0.0 { -5 } else { 5 }
+                } else {
+                    0
+                }
+            }
+            _ => 0,
+        };
+        if delta != 0 {
+            let st = a.borrow();
+            st.set_brightness_pct(st.bri_pct + delta);
+        }
+        glib::Propagation::Stop
+    });
+    let a = app.clone();
+    dock.bar_bri_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Display));
+
+    let a = app.clone();
+    dock.dock_wifi_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Wifi));
+    let a = app.clone();
+    dock.dock_bt_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Bluetooth));
+    let a = app.clone();
+    dock.bar_bat_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Battery));
+    let a = app.clone();
+    dock.clock_btn
+        .connect_clicked(move |_| open_center_view_ex(&a, CenterView::Main, true));
+    let a = app.clone();
+    dock.notif_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Notifications));
+    let a = app.clone();
+    dock.center_btn
+        .connect_clicked(move |_| open_center_view(&a, CenterView::Main));
+
+    let a = app.clone();
+    dock.bar_pill.connect_size_allocate(move |_, _| {
+        let a2 = a.clone();
+        glib::idle_add_local_once(move || {
+            let cap_changed = {
+                let mut st = a2.borrow_mut();
+                let mut cap = st.dock_apps_cap;
+                let ch = st
+                    .docks
+                    .iter_mut()
+                    .find(|d| d.wid() == wid)
+                    .map(|d| d.sync_geometry(&mut cap))
+                    .unwrap_or(false);
+                st.dock_apps_cap = cap;
+                st.sync_overlay_margins();
+                ch
+            };
+            if cap_changed {
+                rebuild_apps_dock(&a2);
+            }
+        });
+    });
+
+    attach_sliding_blur(app, &dock.bar_win, dock.bar_pill.upcast_ref(), 0, 24, true);
+}
+
+fn acquire_instance_lock() -> Option<fs::File> {
+    let lock_path = sock_path().with_extension("lock");
+    let file = fs::OpenOptions::new()
+        .create(true)
+        .read(true)
+        .write(true)
+        .truncate(false)
+        .open(&lock_path)
+        .ok()?;
+    let rc = unsafe { libc::flock(file.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) };
+    if rc != 0 {
+        return None;
+    }
+    Some(file)
+}
+
+fn build_and_run() -> i32 {
+    if send_ipc("ping").as_deref() == Some("pong") {
+        eprintln!("liquidbar is already running.");
+        return 0;
+    }
+    let Some(_instance_lock) = acquire_instance_lock() else {
+        eprintln!("liquidbar is already running.");
+        return 0;
+    };
+    if gtk::init().is_err() {
+        eprintln!("failed to initialize GTK");
+        return 1;
+    }
+
+    let bridge = WaylandBridge::init();
+    let apps = AppRegistry::new();
+    let favorites = apps.load_favorites();
+    let css_provider = gtk::CssProvider::new();
+    #[allow(deprecated)]
+    let (tx, rx) = glib::MainContext::channel::<AppMsg>(glib::Priority::DEFAULT);
+    let running = Arc::new(AtomicBool::new(true));
+
+    // --- Window 1: Right-edge hover trigger ---
+    let trigger_win = gtk::Window::new(gtk::WindowType::Toplevel);
+    prep_rgba_window(&trigger_win);
+    ffi::layer_init(&trigger_win);
+    ffi::layer_set_namespace(&trigger_win, "liquidbar-trigger");
+    ffi::layer_set_layer(&trigger_win, Layer::Overlay);
+    ffi::layer_set_anchor(&trigger_win, Edge::Right, true);
+    ffi::layer_set_anchor(&trigger_win, Edge::Top, true);
+    ffi::layer_set_anchor(&trigger_win, Edge::Bottom, true);
+    ffi::layer_set_exclusive_zone(&trigger_win, 0);
+    ffi::layer_set_keyboard_mode(&trigger_win, KeyboardMode::None);
+    let trigger_strip = gtk::DrawingArea::new();
+    trigger_strip.set_size_request(5, -1);
+    trigger_strip.connect_draw(|w, cr| {
+        let a = w.allocation();
+        let (wf, hf) = (a.width() as f64, a.height() as f64);
+        cr.set_operator(cairo::Operator::Source);
+        cr.set_source_rgba(0.0, 0.0, 0.0, 0.005);
+        let _ = cr.paint();
+        let (pw, ph) = (2.0, 74.0);
+        let px = wf - pw - 1.0;
+        let py = (hf - ph) / 2.0;
+        let r = pw / 2.0;
+        cr.set_operator(cairo::Operator::Over);
+        cr.new_sub_path();
+        cr.arc(px + r, py + r, r, PI, 2.0 * PI);
+        cr.arc(px + r, py + ph - r, r, 0.0, PI);
+        cr.close_path();
+        cr.set_source_rgba(0.86, 0.94, 1.0, 0.28);
+        let _ = cr.fill();
+        glib::Propagation::Stop
+    });
+    trigger_win.add_events(
+        gdk::EventMask::ENTER_NOTIFY_MASK
+            | gdk::EventMask::LEAVE_NOTIFY_MASK
+            | gdk::EventMask::POINTER_MOTION_MASK,
+    );
+    trigger_win.add(&trigger_strip);
+    trigger_win.set_default_size(5, 900);
+
+    // --- Window 2: Click-outside backdrop ---
+    let backdrop_win = gtk::Window::new(gtk::WindowType::Toplevel);
+    prep_rgba_window(&backdrop_win);
+    ffi::layer_init(&backdrop_win);
+    ffi::layer_set_namespace(&backdrop_win, "liquidbar-backdrop");
+    ffi::layer_set_layer(&backdrop_win, Layer::Top);
+    for e in [Edge::Top, Edge::Bottom, Edge::Left, Edge::Right] {
+        ffi::layer_set_anchor(&backdrop_win, e, true);
+    }
+    ffi::layer_set_exclusive_zone(&backdrop_win, -1);
+    ffi::layer_set_keyboard_mode(&backdrop_win, KeyboardMode::None);
+    let backdrop_ev = gtk::EventBox::new();
+    backdrop_ev.set_visible_window(false);
+    backdrop_ev.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+    backdrop_win.add(&backdrop_ev);
+
+    let first_dock = build_dock_bar(0);
 
     // --- Window 4: Control & Notification Center + Detail Inspectors ---
     let center_win = gtk::Window::new(gtk::WindowType::Toplevel);
@@ -3392,7 +4286,7 @@ fn build_and_run() -> i32 {
     ffi::layer_set_layer(&center_win, Layer::Overlay);
     ffi::layer_set_anchor(&center_win, Edge::Right, true);
     ffi::layer_set_anchor(&center_win, Edge::Bottom, true);
-    ffi::layer_set_margin(&center_win, Edge::Right, 70);
+    ffi::layer_set_margin(&center_win, Edge::Right, 78);
     ffi::layer_set_margin(&center_win, Edge::Bottom, 8);
     ffi::layer_set_exclusive_zone(&center_win, 0);
     ffi::layer_set_keyboard_mode(&center_win, KeyboardMode::OnDemand);
@@ -3648,6 +4542,41 @@ fn build_and_run() -> i32 {
     toast_outer.pack_start(&toast_card, true, true, 0);
     toast_win.add(&toast_outer);
 
+    // --- Window 6: Floating Liquid-Glass Overflow Apps Popup ---
+    let overflow_win = gtk::Window::new(gtk::WindowType::Toplevel);
+    prep_rgba_window(&overflow_win);
+    ffi::layer_init(&overflow_win);
+    ffi::layer_set_namespace(&overflow_win, "liquidbar-overflow");
+    ffi::layer_set_layer(&overflow_win, Layer::Overlay);
+    ffi::layer_set_anchor(&overflow_win, Edge::Right, true);
+    ffi::layer_set_anchor(&overflow_win, Edge::Bottom, true);
+    ffi::layer_set_margin(&overflow_win, Edge::Right, 78);
+    ffi::layer_set_margin(&overflow_win, Edge::Bottom, 260);
+    ffi::layer_set_exclusive_zone(&overflow_win, 0);
+    ffi::layer_set_keyboard_mode(&overflow_win, KeyboardMode::OnDemand);
+
+    let overflow_card = gtk::Box::new(gtk::Orientation::Vertical, 8);
+    overflow_card.style_context().add_class("glass-center");
+    overflow_card.set_size_request(248, -1);
+    let ov_hdr = gtk::Box::new(gtk::Orientation::Horizontal, 6);
+    let overflow_title_lbl = gtk::Label::new(Some("More Apps"));
+    overflow_title_lbl.set_xalign(0.0);
+    overflow_title_lbl.style_context().add_class("section-title");
+    let overflow_close_btn = gtk::Button::with_label("✕");
+    overflow_close_btn.style_context().add_class("notif-close");
+    ov_hdr.pack_start(&overflow_title_lbl, true, true, 0);
+    ov_hdr.pack_end(&overflow_close_btn, false, false, 0);
+    overflow_card.pack_start(&ov_hdr, false, false, 0);
+
+    let overflow_scroll = gtk::ScrolledWindow::new(gtk::Adjustment::NONE, gtk::Adjustment::NONE);
+    overflow_scroll.set_policy(gtk::PolicyType::Never, gtk::PolicyType::Automatic);
+    overflow_scroll.set_propagate_natural_height(true);
+    overflow_scroll.set_max_content_height(380);
+    let overflow_list_box = gtk::Box::new(gtk::Orientation::Vertical, 5);
+    overflow_scroll.add(&overflow_list_box);
+    overflow_card.pack_start(&overflow_scroll, true, true, 0);
+    overflow_win.add(&overflow_card);
+
     let placeholder_tile = |icon: &str, sub: &str| QuickTile {
         shell: gtk::Box::new(gtk::Orientation::Horizontal, 0),
         icon: GlyphIcon::new(icon, "GeistMono Nerd Font 16", 22, 22, Some("qs-icon")),
@@ -3668,9 +4597,7 @@ fn build_and_run() -> i32 {
         _ipc_listener: None,
         trigger_win: trigger_win.clone(),
         backdrop_win: backdrop_win.clone(),
-        bar_win: bar_win.clone(),
-        bar_pill: bar_pill.clone(),
-        dock_layout: dock_layout.clone(),
+        docks: vec![first_dock],
         center_win: center_win.clone(),
         center_panel: center_panel.clone(),
         center_layout: center_layout.clone(),
@@ -3679,33 +4606,14 @@ fn build_and_run() -> i32 {
         detail_box,
         detail_title_lbl,
         detail_actions_box,
+        overflow_win: overflow_win.clone(),
+        overflow_list_box,
+        overflow_title_lbl,
         toast_win: toast_win.clone(),
         toast_card: toast_card.clone(),
-        apps_scroll,
-        apps_box,
-        dock_apps: Vec::new(),
-        bar_media_btn,
-        bar_media_icon,
-        bar_vol_btn: bar_vol_btn.clone(),
-        bar_vol_icon,
-        bar_vol_lbl,
-        bar_bri_btn: bar_bri_btn.clone(),
-        bar_bri_lbl,
-        dock_wifi_btn: dock_wifi_btn.clone(),
-        bar_wifi_icon,
-        dock_bt_btn: dock_bt_btn.clone(),
-        bar_bt_icon,
-        bar_bat_btn: bar_bat_btn.clone(),
-        bar_bat_icon,
-        bar_bat_lbl,
-        clock_btn: clock_btn.clone(),
-        bar_hour_lbl,
-        bar_min_lbl,
-        notif_btn: notif_btn.clone(),
-        center_btn: center_btn.clone(),
+        overflow_apps: Vec::new(),
+        dock_apps_cap: 16,
         back_btn: back_btn.clone(),
-        bar_bell_icon,
-        bar_notif_badge,
         center_time_lbl,
         center_date_lbl,
         pin_btn: pin_btn.clone(),
@@ -3736,10 +4644,10 @@ fn build_and_run() -> i32 {
         notif_title_lbl,
         notif_scroll,
         notif_list_box,
-        bar_visible: false,
         bar_pinned: false,
-        pointer_on_bar: false,
+        hide_seq: 0,
         center_open: false,
+        overflow_open: false,
         center_view: CenterView::Main,
         clock_trigger: false,
         power_menu_open: false,
@@ -3753,10 +4661,6 @@ fn build_and_run() -> i32 {
         mic_debounce: None,
         bri_debounce: None,
         updating_sliders: Rc::new(Cell::new(false)),
-        dock_anim: SlideAnim::new(96.0),
-        dock_x_shown: 26.0,
-        dock_x_hidden: 96.0,
-        dock_size: (0, 0),
         center_anim: SlideAnim::new(440.0),
         center_x_shown: 26.0,
         center_x_hidden: 440.0,
@@ -3771,6 +4675,8 @@ fn build_and_run() -> i32 {
         notif_dnd_btn: None,
         last_btn_anim_ts: 0.0,
         media: MediaInfo::default(),
+        last_audio: None,
+        last_net: None,
         last_net_sample: None,
         notifications: Vec::new(),
         unread_count: 0,
@@ -3971,110 +4877,38 @@ fn build_and_run() -> i32 {
 
     // Wire all window & widget signals
     {
+        let st = app.borrow();
+        wire_dock_bar(&app, &st.docks[0]);
+    }
+    {
         let a = app.clone();
         trigger_win.connect_enter_notify_event(move |_, _| {
-            show_bar(&a, false);
+            on_edge_event(&a);
             glib::Propagation::Proceed
         });
         let a = app.clone();
         trigger_win.connect_motion_notify_event(move |_, _| {
-            show_bar(&a, false);
+            on_edge_event(&a);
             glib::Propagation::Proceed
         });
 
         let a = app.clone();
         backdrop_ev.connect_button_press_event(move |_, _| {
             close_center(&a);
+            close_overflow(&a);
             glib::Propagation::Stop
         });
 
         let a = app.clone();
-        bar_win.connect_enter_notify_event(move |_, _| {
-            let mut st = a.borrow_mut();
-            st.pointer_on_bar = true;
-            if let Some(id) = st.hide_timer.take() {
-                id.remove();
-            }
-            if let Some(id) = st.fallback_hide_timer.take() {
-                id.remove();
-            }
-            glib::Propagation::Proceed
-        });
+        overflow_close_btn.connect_clicked(move |_| close_overflow(&a));
         let a = app.clone();
-        bar_win.connect_leave_notify_event(move |_, ev| {
-            if ev.detail() == gdk::NotifyType::Inferior || ev.mode() != gdk::CrossingMode::Normal {
-                return glib::Propagation::Proceed;
-            }
-            a.borrow_mut().pointer_on_bar = false;
-            schedule_hide(&a, 450);
-            glib::Propagation::Proceed
-        });
-
-        bar_vol_btn.connect_scroll_event(move |_, ev| {
-            let delta = match ev.direction() {
-                gdk::ScrollDirection::Up => Some("5%+"),
-                gdk::ScrollDirection::Down => Some("5%-"),
-                gdk::ScrollDirection::Smooth => {
-                    let dy = ev.delta().1;
-                    if dy.abs() > 0.1 {
-                        Some(if dy > 0.0 { "5%-" } else { "5%+" })
-                    } else {
-                        None
-                    }
-                }
-                _ => None,
-            };
-            if let Some(d) = delta {
-                spawn_detached("wpctl", &["set-volume", "-l", "1.0", "@DEFAULT_AUDIO_SINK@", d]);
-            }
-            glib::Propagation::Stop
-        });
-        bar_vol_btn.connect_button_press_event(move |_, ev| {
-            if ev.button() == 2 {
-                spawn_detached("wpctl", &["set-mute", "@DEFAULT_AUDIO_SINK@", "toggle"]);
+        overflow_win.connect_key_press_event(move |_, ev| {
+            if ev.keyval() == gdk::keys::constants::Escape {
+                close_overflow(&a);
                 return glib::Propagation::Stop;
             }
             glib::Propagation::Proceed
         });
-        let a = app.clone();
-        bar_vol_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Audio));
-
-        let a = app.clone();
-        bar_bri_btn.connect_scroll_event(move |_, ev| {
-            let delta = match ev.direction() {
-                gdk::ScrollDirection::Up => 5,
-                gdk::ScrollDirection::Down => -5,
-                gdk::ScrollDirection::Smooth => {
-                    let dy = ev.delta().1;
-                    if dy.abs() > 0.1 {
-                        if dy > 0.0 { -5 } else { 5 }
-                    } else {
-                        0
-                    }
-                }
-                _ => 0,
-            };
-            if delta != 0 {
-                let st = a.borrow();
-                st.set_brightness_pct(st.bri_pct + delta);
-            }
-            glib::Propagation::Stop
-        });
-        let a = app.clone();
-        bar_bri_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Display));
-
-        let a = app.clone();
-        dock_wifi_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Wifi));
-        let a = app.clone();
-        dock_bt_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Bluetooth));
-        let a = app.clone();
-        bar_bat_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Battery));
-        let a = app.clone();
-        clock_btn.connect_clicked(move |_| open_center_view_ex(&a, CenterView::Main, true));
-        let a = app.clone();
-        notif_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Notifications));
-        let a = app.clone();
-        center_btn.connect_clicked(move |_| open_center_view(&a, CenterView::Main));
 
         let a = app.clone();
         back_btn.connect_clicked(move |_| switch_center_view(&a, CenterView::Main));
@@ -4191,7 +5025,10 @@ fn build_and_run() -> i32 {
             let val = sc.value().round() as i32;
             st.bri_pct = val;
             let txt = format!("{val}%");
-            st.bar_bri_lbl.set_text(&txt);
+            for dock in &mut st.docks {
+                dock.bar_bri_lbl.set_text(&txt);
+                dock.anim.invalidate_snap();
+            }
             st.bri_pct_lbl.set_text(&txt);
             if let Some(id) = st.bri_debounce.take() {
                 id.remove();
@@ -4230,13 +5067,6 @@ fn build_and_run() -> i32 {
         });
 
         let a = app.clone();
-        bar_pill.connect_size_allocate(move |_, _| {
-            let a2 = a.clone();
-            glib::idle_add_local_once(move || {
-                a2.borrow_mut().sync_dock_geometry(true);
-            });
-        });
-        let a = app.clone();
         center_panel.connect_size_allocate(move |_, _| {
             let a2 = a.clone();
             glib::idle_add_local_once(move || {
@@ -4246,9 +5076,9 @@ fn build_and_run() -> i32 {
     }
 
     app.borrow().load_css();
-    attach_sliding_blur(&app, &bar_win, bar_pill.upcast_ref(), 20, 24, true);
     attach_sliding_blur(&app, &center_win, center_panel.upcast_ref(), 18, 26, false);
     attach_toast_blur(&app, &toast_win, toast_card.upcast_ref(), 20);
+    attach_toast_blur(&app, &overflow_win, overflow_card.upcast_ref(), 20);
 
     {
         let mut st = app.borrow_mut();
@@ -4342,7 +5172,7 @@ fn build_and_run() -> i32 {
             AppMsg::ReloadCss => {
                 let mut st = app_rx.borrow_mut();
                 st.load_css();
-                st.dock_anim.invalidate_snap();
+                st.invalidate_dock_snaps();
                 st.center_anim.invalidate_snap();
             }
             AppMsg::ReloadFavorites => {
@@ -4357,6 +5187,7 @@ fn build_and_run() -> i32 {
         glib::ControlFlow::Continue
     });
 
+    app.borrow_mut().sync_dock_geometry(false);
     rebuild_apps_dock(&app);
     rebuild_notification_list(&app);
     let ws_fd = app.borrow().bridge.ws_fd;
@@ -4394,7 +5225,7 @@ fn build_and_run() -> i32 {
     let app_1s = app.clone();
     glib::timeout_add_seconds_local(1, move || {
         let mut st = app_1s.borrow_mut();
-        if st.bar_visible || st.center_open {
+        if st.any_bar_visible() || st.center_open {
             st.refresh_clock();
         }
         glib::ControlFlow::Continue
@@ -4405,7 +5236,7 @@ fn build_and_run() -> i32 {
     glib::timeout_add_seconds_local(2, move || {
         let (active, view, rebuild_notif) = {
             let mut st = app_2s.borrow_mut();
-            let active = st.bar_visible || st.center_open;
+            let active = st.any_bar_visible() || st.center_open;
             if active {
                 st.refresh_battery();
             }
@@ -4487,4 +5318,64 @@ fn main() {
         _ => build_and_run(),
     };
     std::process::exit(code);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn mk_entry(id: &str, open: bool, active: bool) -> DockEntry {
+        let wins = if open {
+            vec![ffi::ToplevelInfo {
+                idx: 1,
+                app_id: id.into(),
+                title: id.into(),
+                active,
+                minimized: false,
+            }]
+        } else {
+            Vec::new()
+        };
+        (id.into(), id.into(), wins)
+    }
+
+    #[test]
+    fn overflow_partition_keeps_open_unpinned_apps_visible() {
+        let entries = vec![
+            mk_entry("pin1", false, false),
+            mk_entry("pin2", false, false),
+            mk_entry("pin3", true, false),
+            mk_entry("pin4", false, false),
+            mk_entry("open_unpinned", true, true),
+        ];
+        let (vis, ov) = partition_dock_entries(entries.clone(), 4);
+        let vis_keys: Vec<_> = vis.iter().map(|e| e.0.as_str()).collect();
+        let ov_keys: Vec<_> = ov.iter().map(|e| e.0.as_str()).collect();
+        assert_eq!(vis_keys, vec!["pin1", "pin3", "open_unpinned"]);
+        assert_eq!(ov_keys, vec!["pin2", "pin4"]);
+
+        let (no_ov_vis, no_ov) = partition_dock_entries(entries, 5);
+        assert_eq!(no_ov_vis.len(), 5);
+        assert!(no_ov.is_empty());
+    }
+
+    #[test]
+    fn stack_geometry_spaces_bars_and_overlays_without_overlap() {
+        assert_eq!(stack_right_margin(0, 62), 5);
+        assert_eq!(stack_right_margin(1, 62), 73);
+        assert_eq!(stack_right_margin(2, 62), 141);
+        assert_eq!(overlay_right_margin(0, 62), 4);
+        assert_eq!(overlay_right_margin(1, 62), 78);
+        assert_eq!(overlay_right_margin(2, 62), 146);
+        assert!(max_stack_count(2057, 62) > 3);
+        assert_eq!(max_stack_count(100, 62), 1);
+    }
+
+    #[test]
+    fn edge_trigger_ignores_when_bar_visible_or_animating() {
+        assert!(should_open_from_edge(false, false));
+        assert!(!should_open_from_edge(true, false));
+        assert!(!should_open_from_edge(false, true));
+        assert!(!should_open_from_edge(true, true));
+    }
 }

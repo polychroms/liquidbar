@@ -19,7 +19,20 @@ start_daemon() {
         echo "liquidbar already running"
         return 0
     fi
-    if systemctl --user start "$UNIT" 2>/dev/null; then
+    if systemctl --user cat "$UNIT" >/dev/null 2>&1; then
+        systemctl --user start "$UNIT" 2>/dev/null || true
+        for _ in $(seq 1 40); do
+            if is_running; then
+                echo "liquidbar started"
+                return 0
+            fi
+            sleep 0.1
+        done
+    else
+        systemd-run --user --unit=liquidbar-transient --quiet "$BIN" >/dev/null 2>&1 || {
+            nohup "$BIN" >"$LOG" 2>&1 </dev/null &
+            disown
+        }
         for _ in $(seq 1 30); do
             if is_running; then
                 echo "liquidbar started"
@@ -28,17 +41,6 @@ start_daemon() {
             sleep 0.05
         done
     fi
-    systemd-run --user --unit=liquidbar-transient --quiet "$BIN" >/dev/null 2>&1 || {
-        nohup "$BIN" >"$LOG" 2>&1 </dev/null &
-        disown
-    }
-    for _ in $(seq 1 30); do
-        if is_running; then
-            echo "liquidbar started"
-            return 0
-        fi
-        sleep 0.05
-    done
     echo "liquidbar failed to start; see journalctl --user -u $UNIT" >&2
     return 1
 }
@@ -58,7 +60,7 @@ case "$cmd" in
         start_daemon
         ;;
     stop)
-        systemctl --user stop "$UNIT" 2>/dev/null || true
+        systemctl --user stop "$UNIT" liquidbar-transient.service 2>/dev/null || true
         if is_running; then
             send_cmd quit >/dev/null 2>&1 || true
             sleep 0.15
@@ -70,7 +72,7 @@ case "$cmd" in
         sleep 0.1
         start_daemon
         ;;
-    toggle-bar|show-bar|hide-bar|toggle-center|show-center|hide-center|show-notifications|notifications|show-wifi|show-bt|show-battery|show-audio|show-display|pin|reload-css|ping)
+    toggle-bar|show-bar|stack-bar|edge-hit|hide-bar|toggle-center|show-center|hide-center|toggle-overflow|show-overflow|show-notifications|notifications|show-wifi|show-bt|show-battery|show-audio|show-display|pin|reload-css|ping)
         if ! is_running; then
             start_daemon >/dev/null
         fi
@@ -83,7 +85,7 @@ case "$cmd" in
         if is_running; then echo "running"; else echo "stopped"; fi
         ;;
     *)
-        echo "Usage: liquidbar [start|stop|restart|status|toggle-bar|show-bar|hide-bar|toggle-center|show-center|hide-center|show-notifications|show-wifi|show-bt|show-battery|show-audio|show-display|pin|reload-css|test-notif]" >&2
+        echo "Usage: liquidbar [start|stop|restart|status|toggle-bar|show-bar|stack-bar|hide-bar|toggle-center|show-center|hide-center|show-notifications|show-wifi|show-bt|show-battery|show-audio|show-display|pin|reload-css|test-notif]" >&2
         exit 2
         ;;
 esac

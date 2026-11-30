@@ -422,11 +422,31 @@ impl AppRegistry {
                     }
                 }
                 if let Some(exec_line) = dapp.string("Exec") {
-                    if let Some(tok) = exec_line.as_str().split_whitespace().next() {
-                        if let Some(name) = Path::new(tok).file_name().and_then(|n| n.to_str()) {
-                            self.by_exec
-                                .entry(name.to_ascii_lowercase())
-                                .or_insert_with(|| app.clone());
+                    let trimmed = exec_line.as_str().trim_start();
+                    let tok = if let Some(rest) = trimmed.strip_prefix('"') {
+                        rest.split('"').next().unwrap_or("")
+                    } else {
+                        trimmed.split_whitespace().next().unwrap_or("")
+                    };
+                    if let Some(name) = Path::new(tok).file_name().and_then(|n| n.to_str()) {
+                        let key = name.to_ascii_lowercase();
+                        // Skip generic launchers so distinct unpinned apps do not merge into one key.
+                        if !matches!(
+                            key.as_str(),
+                            "" | "env"
+                                | "sh"
+                                | "bash"
+                                | "dash"
+                                | "zsh"
+                                | "python"
+                                | "python3"
+                                | "flatpak"
+                                | "xdg-open"
+                                | "gtk-launch"
+                                | "wine"
+                                | "java"
+                        ) {
+                            self.by_exec.entry(key).or_insert_with(|| app.clone());
                         }
                     }
                 }

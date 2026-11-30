@@ -142,6 +142,7 @@ After=graphical-session.target
 [Service]
 Type=simple
 ExecStart=${BIN_DIR}/liquidbar-daemon
+KillMode=process
 Restart=on-failure
 RestartSec=2
 

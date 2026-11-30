@@ -413,12 +413,14 @@ static void ext_tl_title(void *data, struct ext_foreign_toplevel_handle_v1 *h, c
     (void)h;
     TlItem *item = (TlItem *)data;
     snprintf(item->title, sizeof(item->title), "%s", title ? title : "");
+    g_tl_dirty = true;
 }
 
 static void ext_tl_app_id(void *data, struct ext_foreign_toplevel_handle_v1 *h, const char *app_id) {
     (void)h;
     TlItem *item = (TlItem *)data;
     snprintf(item->app_id, sizeof(item->app_id), "%s", app_id ? app_id : "");
+    g_tl_dirty = true;
 }
 
 static void ext_tl_identifier(void *data, struct ext_foreign_toplevel_handle_v1 *h, const char *ident) {

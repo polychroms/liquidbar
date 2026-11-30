@@ -21,7 +21,7 @@ Floating, auto-hide **liquid-glass right dock, Control Center, Notifications Cen
 ### One-line install (prebuilt `x86_64` release)
 
 ```bash
-curl -fsSL https://github.com/polychroms/liquidbar/releases/download/v0.1.0/install.sh | bash
+curl -fsSL https://github.com/polychroms/liquidbar/releases/latest/download/install.sh | bash
 ```
 
 ### From cloned source
@@ -45,8 +45,8 @@ Optional flags:
 ## CLI Usage
 
 ```text
-liquidbar [start|stop|restart|status|toggle-bar|show-bar|hide-bar|
-           toggle-center|show-center|hide-center|show-notifications|
-           show-wifi|show-bt|show-battery|show-audio|show-display|
-           pin|reload-css|test-notif]
+liquidbar [start|stop|restart|status|toggle-bar|show-bar|stack-bar|hide-bar|
+           toggle-center|show-center|hide-center|toggle-overflow|
+           show-notifications|show-wifi|show-bt|show-battery|show-audio|
+           show-display|pin|reload-css|test-notif]
 ```
